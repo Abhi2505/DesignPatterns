@@ -39,8 +39,10 @@ import java.util.stream.Collectors;
  *   - Thread-safe: two requests at the same time must not give the same agent to two orders.
  *   - Extensible: a new assignment rule or a new notification channel is a new class, not an edit.
  *
- * Out of scope for this LLD (to mention in an interview):
- *   payments, delivery location/distance, ratings, search ranking/sorting/pagination, persistence, multi-restaurant carts.
+ * Out of scope / production limitations (useful interview discussion):
+ *   payments, delivery location/distance, ratings, persistence, search ranking/sorting/pagination,
+ *   multi-restaurant carts, idempotency, and distributed coordination across service instances.
+ *   Synchronization here protects one OrderService instance in one JVM; it is NOT a distributed lock.
  * ====================================================================================
  *
  * Big picture:
@@ -237,7 +239,11 @@ class Order {
     private DeliveryAgent assignedAgent;               // null until an agent is assigned
 
     Order(String orderId, Restaurant restaurant, List<OrderItem> items) {
-        this.orderId = orderId; this.restaurant = restaurant; this.items = items;
+        this.orderId = orderId;
+        this.restaurant = restaurant;
+        // Copy the list so the caller cannot add/remove order lines after checkout.
+        // OrderItem itself is immutable, so this is enough for this in-memory example.
+        this.items = new ArrayList<>(items);
     }
 
     // Sum of all line totals (uses the price snapshots, not the live menu prices).
@@ -270,8 +276,10 @@ class Order {
 //   The service shares mutable data: the orders map, the waiting queue and the agents' availability.
 //   HashMap and ArrayDeque are not thread-safe, and "check if an agent is free, then reserve it" is a
 //   check-then-act step. Without a lock, two threads could both see AGENT-1 as free and both assign it.
-//   - On OrderService methods: one lock for the whole service, so each operation runs one at a time.
-//     This is simple and correct. The cost: all orders are processed one after another.
+//   - On OrderService methods: one lock for this service instance, so each operation runs one at a time.
+//     This is simple and correct inside one JVM. The cost: all orders handled by this instance are serialized.
+//     It does NOT coordinate multiple application instances/servers; production needs a shared database
+//     transaction/conditional update or another distributed coordination mechanism.
 //   - On DeliveryAgent methods: protect the 'available' flag itself, and reserve() throws if the agent
 //     is already busy, as a last safety net if an agent is ever used outside the service.
 //   - Order and OrderStatus are NOT synchronized: they are only changed while the service lock is held.
@@ -292,7 +300,11 @@ class OrderService {
     }
 
     // Registers someone who wants to hear about status changes.
-    void addObserver(OrderObserver o) { observers.add(o); }
+    // Uses the same service lock as order operations so registration cannot race with notification.
+    synchronized void addObserver(OrderObserver o) {
+        if (o == null) throw new IllegalArgumentException("Observer cannot be null");
+        observers.add(o);
+    }
 
     // all public methods are synchronized so two threads can't grab the same agent
 
@@ -384,8 +396,18 @@ class OrderService {
     }
 
     // Tells every registered observer that this order changed.
+    // Isolate failures: a broken SMS/push listener must not interrupt an order operation.
+    // Note: callbacks still run under the OrderService lock in this simple design; production
+    // systems usually publish an event to an outbox/message broker and notify asynchronously.
     private void notifyObservers(Order order) {
-        for (OrderObserver o : observers) o.onStatusChanged(order);
+        for (OrderObserver o : observers) {
+            try {
+                o.onStatusChanged(order);
+            } catch (RuntimeException e) {
+                System.err.println("[notify-error] observer failed for " + order.getOrderId()
+                        + ": " + e.getMessage());
+            }
+        }
     }
 
     // Looks up an order by id, or fails clearly if the id is unknown.
