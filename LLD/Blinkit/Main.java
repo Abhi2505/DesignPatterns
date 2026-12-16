@@ -89,6 +89,11 @@ import java.util.concurrent.atomic.AtomicInteger;
          search, placeOrder, startPacking, pickUp, deliver, cancel. All public methods are
          synchronized so two threads cannot grab the same stock or the same partner (NFR1, NFR5).
 
+ STEP 9. NOTIFY CUSTOMERS = OBSERVER PATTERN
+         OrderObserver defines the notification contract. PushNotifier and ConsoleNotifier
+         subscribe to order events. Order notifies observers when it is created and whenever
+         its status changes, without knowing the details of each notification channel.
+
  ------------------------------------------------------------------------------------------------
  CLASSES AT A GLANCE
 
@@ -274,8 +279,10 @@ import java.util.concurrent.atomic.AtomicInteger;
       calculated in placeOrder. The code for the new rule lives in its own class.
 
  Q8.  How do you notify the customer when the status changes?
-      Observer pattern: an OrderObserver interface with ConsoleNotifier, PushNotifier, SmsNotifier.
-      changeStatus() calls every observer. (The food-delivery LLD in this folder shows exactly this.)
+      Observer pattern: OrderObserver defines a common notification contract. BlinkitService
+      registers ConsoleNotifier and PushNotifier; each new Order subscribes to them and notifies
+      them when it is created or its status changes. Add SmsNotifier or EmailNotifier by implementing
+      OrderObserver, without adding channel-specific logic to Order.
 
  Q9.  The customer double-taps "Place order". Do we get two orders?
       Use an IDEMPOTENCY KEY: the app sends a unique id with each checkout. The server stores it and,
@@ -468,6 +475,39 @@ class OrderItem {
     long total()         { return unitPrice * quantity; }
 }
 
+// ================================================================================================
+// PART 4A: ORDER NOTIFICATIONS (OBSERVER PATTERN)
+// ================================================================================================
+
+// Every notification channel implements this interface. Order does not know how a notification
+// is delivered; it only publishes the event to its observers.
+interface OrderObserver {
+    void onOrderEvent(Order order, OrderStatus previousStatus, OrderStatus currentStatus);
+}
+
+class ConsoleNotifier implements OrderObserver {
+    @Override
+    public void onOrderEvent(Order order, OrderStatus previousStatus, OrderStatus currentStatus) {
+        String event = previousStatus == null ? "created" : "status changed";
+        System.out.println("[Console notification] Order " + order.getOrderId()
+                + " " + event + ": " + currentStatus);
+    }
+}
+
+class PushNotifier implements OrderObserver {
+    @Override
+    public void onOrderEvent(Order order, OrderStatus previousStatus, OrderStatus currentStatus) {
+        String event = previousStatus == null ? "created" : "status changed";
+        System.out.println("[Push notification] Customer "
+                + order.getCustomer().getName() + " — order " + order.getOrderId()
+                + " " + event + ": " + currentStatus);
+    }
+}
+
+
+// ================================================================================================
+// PART 4B: ORDER  (STEP 5 price snapshot, STEP 6 lifecycle)
+// ================================================================================================
 class Order {
     private final String orderId;
     private final Customer customer;
@@ -476,6 +516,7 @@ class Order {
     private final long deliveryFee;
     private OrderStatus status = OrderStatus.PLACED;
     private DeliveryPartner partner;         // null until one is assigned
+    private final List<OrderObserver> observers = new ArrayList<>();
 
     Order(String orderId, Customer customer, DarkStore store, List<OrderItem> items, long deliveryFee) {
         this.orderId = orderId; this.customer = customer; this.store = store;
@@ -487,10 +528,32 @@ class Order {
 
     boolean canCancel() { return status.canMoveTo(OrderStatus.CANCELLED); }
 
+    void addObserver(OrderObserver observer) {
+        observers.add(Objects.requireNonNull(observer));
+    }
+
+    // Called once after the order is registered with the service.
+    void notifyCreated() {
+        notifyObservers(null, status);
+    }
+
     void moveTo(OrderStatus next) {
         if (!status.canMoveTo(next))
             throw new IllegalStateException("Order " + orderId + " cannot go from " + status + " to " + next);
+        OrderStatus previous = status;
         status = next;
+        notifyObservers(previous, next);
+    }
+
+    private void notifyObservers(OrderStatus previous, OrderStatus current) {
+        for (OrderObserver observer : observers) {
+            try {
+                observer.onOrderEvent(this, previous, current);
+            } catch (RuntimeException ex) {
+                // A notification failure should not undo a valid order-state transition.
+                System.err.println("Notification failed for order " + orderId + ": " + ex.getMessage());
+            }
+        }
     }
 
     // The ordered quantities as a map, used to put stock back on cancel.
@@ -566,6 +629,7 @@ class BlinkitService {
     private final List<DarkStore> stores = new ArrayList<>();
     private final List<DeliveryPartner> partners = new ArrayList<>();
     private final AssignmentStrategy strategy;
+    private final List<OrderObserver> orderObservers = new ArrayList<>();
     private final Map<String, Order> orders = new HashMap<>();
     private final Deque<Order> waitingForPartner = new ArrayDeque<>();   // FIFO: longest waiting first
     private final AtomicInteger seq = new AtomicInteger(1);
@@ -574,6 +638,11 @@ class BlinkitService {
 
     void addStore(DarkStore s)           { stores.add(s); }
     void addPartner(DeliveryPartner p)   { partners.add(p); }
+
+    // Register notification channels once; each newly created order subscribes to them.
+    void addOrderObserver(OrderObserver observer) {
+        orderObservers.add(Objects.requireNonNull(observer));
+    }
 
     // ---- FR1: SEARCH ------------------------------------------------------------------------
     // Searches only in the customer's nearest serviceable store, so we never show an item that
@@ -603,7 +672,11 @@ class BlinkitService {
         long fee = subtotal >= FREE_DELIVERY_ABOVE ? 0 : DELIVERY_FEE;
 
         Order order = new Order("BLK-" + seq.getAndIncrement(), cart.getCustomer(), store, lines, fee);
+        for (OrderObserver observer : orderObservers) {
+            order.addObserver(observer);
+        }
         orders.put(order.getOrderId(), order);
+        order.notifyCreated();  // Observer pattern: publish the initial PLACED event
         cart.clear();
 
         tryAssign(order);       // Step 7: find a rider, or wait in the queue
@@ -729,6 +802,9 @@ public class Main {
     public static void main(String[] args) {
         // ---- set up the city: 2 dark stores, 2 riders, 5 products ----
         BlinkitService app = new BlinkitService(new NearestPartnerStrategy());
+        // Observer pattern: add notification channels without changing order lifecycle logic.
+        app.addOrderObserver(new ConsoleNotifier());
+        app.addOrderObserver(new PushNotifier());
 
         DarkStore koramangala = new DarkStore("Koramangala store", new Location(0, 0));
         DarkStore indiranagar = new DarkStore("Indiranagar store", new Location(4, 0));
