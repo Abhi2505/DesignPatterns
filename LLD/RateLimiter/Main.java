@@ -104,10 +104,12 @@ class TokenBucketRateLimiter implements RateLimiter {
 
     // One independent bucket per client.
     private static class Bucket {
+        private final int capacity;
         private double tokens;
         private long lastRefillNanos;
 
         Bucket(int capacity) {
+            this.capacity = capacity;
             this.tokens = capacity;              // start with a full bucket
             this.lastRefillNanos = System.nanoTime();
         }
