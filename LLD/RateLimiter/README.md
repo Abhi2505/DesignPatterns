@@ -181,3 +181,36 @@ Yes. Create another class implementing \`RateLimiter\`. The controller/caller st
 - No metrics, dashboards, or alerting.
 
 These are useful interview extensions. Do not describe them as implemented in this example.
+
+
+### Q13. Why not use a simple counter that resets every minute?
+
+That is the Fixed Window algorithm. It is easy to implement, but it can allow a burst around the boundary. For example, a client could send 100 requests just before the minute changes and another 100 just after it changes. That is 200 requests in a very short time even though the configured limit is 100 per minute.
+
+### Q14. What is the difference between Sliding Window Log and Sliding Window Counter?
+
+Sliding Window Log stores the timestamp of every accepted request, so it can enforce the rolling limit precisely, but it uses more memory. Sliding Window Counter combines the current and previous fixed-window counts to estimate the rolling count. It uses less memory but is approximate.
+
+### Q15. How would you connect this LLD to a Spring Boot API?
+
+Call the limiter from a filter or interceptor before the controller/business logic runs. If the request is allowed, continue the filter chain. If rejected, return HTTP `429 Too Many Requests`; include a `Retry-After` header when a useful retry delay is available. Keep the rate-limiting decision separate from the business service.
+
+### Q16. What should we use as the client ID?
+
+Choose a stable identity that matches the product requirement: authenticated user ID, API key, tenant ID, or IP address. For authenticated APIs, user or API-key identity is usually more reliable than IP because many users can share one public IP. Validate and normalize the key, and avoid trusting a client-supplied identity without authentication.
+
+### Q17. Should every API have the same rate limit?
+
+Not necessarily. Login, payment, search, and read-only endpoints have different risk and resource costs. A production design can use a policy/configuration key such as (client ID, endpoint, plan) so each endpoint or customer tier can have a different limit.
+
+### Q18. How would you test concurrency?
+
+Start many threads using the same client ID and call `allowRequest()` at the same time. Assert that the number of allowed requests does not exceed the configured allowance for the tested interval. Also test different client IDs to confirm that one client's lock/state does not block or consume another client's quota. Use deterministic clock injection in a more testable production design rather than relying only on sleeps.
+
+### Q19. What is the difference between rate limiting and throttling?
+
+Rate limiting decides whether a request is allowed under a configured quota. Throttling often refers to slowing down or controlling the rate at which work is processed, for example by queueing or delaying requests. This example rejects excess requests; it does not queue them.
+
+### Q20. What metrics would you monitor in production?
+
+Track allowed and rejected request counts, rejection rate by endpoint/client tier, limiter decision latency, Redis latency/errors (for a distributed design), and the number of active limiter keys. Avoid using raw user IDs as metric labels because that can create very high metric cardinality.
