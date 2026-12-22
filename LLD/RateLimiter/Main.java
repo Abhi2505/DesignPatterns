@@ -40,6 +40,9 @@ import java.util.concurrent.TimeUnit;
  */
 
 // The result returned for every request.
+// Keeping this result in a separate class makes the caller independent of the algorithm.
+// "remainingRequests" is the current allowance after this request.
+// "retryAfterMillis" is 0 when allowed; otherwise it is an estimate of when to retry.
 class RateLimitDecision {
     private final boolean allowed;
     private final int remainingRequests;
@@ -95,10 +98,12 @@ class TokenBucketRateLimiter implements RateLimiter {
 
     @Override
     public RateLimitDecision allowRequest(String clientId) {
+        // A client ID is the key that separates one customer's quota from another.
         validateClientId(clientId);
 
         // Create a bucket only when this client makes its first request.
         Bucket bucket = buckets.computeIfAbsent(clientId, id -> new Bucket(capacity));
+        // The bucket performs refill + check + consume together under its own lock.
         return bucket.tryConsume(refillRatePerSecond);
     }
 
@@ -118,6 +123,7 @@ class TokenBucketRateLimiter implements RateLimiter {
         synchronized RateLimitDecision tryConsume(double refillRatePerSecond) {
             refill(refillRatePerSecond);
 
+            // One request costs exactly one token. Never decrement below zero.
             if (tokens >= 1.0) {
                 tokens -= 1.0;
                 return new RateLimitDecision(true, (int) Math.floor(tokens), 0);
@@ -186,6 +192,7 @@ class SlidingWindowLogRateLimiter implements RateLimiter {
 
         // Synchronize only this client's state. Different clients can proceed independently.
         synchronized RateLimitDecision tryAddRequest(int maxRequests, long windowNanos) {
+            // Use a monotonic clock because we only care about elapsed time.
             long now = System.nanoTime();
             long windowStart = now - windowNanos;
 
@@ -194,12 +201,14 @@ class SlidingWindowLogRateLimiter implements RateLimiter {
                 requestTimes.pollFirst();
             }
 
+            // There is still room in this rolling window: accept and record this request.
             if (requestTimes.size() < maxRequests) {
                 requestTimes.addLast(now);
                 return new RateLimitDecision(true, maxRequests - requestTimes.size(), 0);
             }
 
-            // The oldest request leaves the window first; retry after that point.
+            // The limit is full. The oldest accepted request expires first,
+            // so that timestamp determines the earliest time a new request can fit.
             long retryNanos = requestTimes.peekFirst() + windowNanos - now;
             long retryAfterMillis = (long) Math.ceil(retryNanos / 1_000_000.0);
             return new RateLimitDecision(false, 0, Math.max(1, retryAfterMillis));
