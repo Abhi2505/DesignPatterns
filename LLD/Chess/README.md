@@ -1,181 +1,171 @@
-# Chess — Low Level Design
+# Chess LLD — Simple Version
 
-A beginner-friendly, single-file Java implementation of a two-player chess game. The goal is to demonstrate how to identify entities, assign responsibilities, model rules and keep the game extensible.
+A beginner-friendly, single-file Java design for a two-player chess game. This version intentionally focuses on the main LLD concepts instead of implementing every official chess rule.
 
-## 1. Problem statement
+## 1. Requirements
 
-Design a chess game for two players on a standard 8×8 board. White moves first. Players alternate turns until checkmate or stalemate.
+### In scope
+1. Two players: White and Black.
+2. An 8×8 board with the standard starting pieces.
+3. Players take turns, with White moving first.
+4. Each piece follows its basic movement rule.
+5. Sliding pieces cannot jump over other pieces.
+6. A player can capture an opponent's piece but cannot capture their own.
+7. A Knight can jump over pieces.
 
-## 2. Functional requirements
+### Out of scope for this beginner version
+Check/checkmate, castling, en passant, pawn promotion, stalemate/draw rules, clocks, undo, persistence, online multiplayer and AI.
 
-1. Create two players: one White and one Black.
-2. Set up the standard 32 pieces on 64 squares.
-3. Allow a player to move only their own piece.
-4. Validate each piece's movement and prevent pieces from jumping over blockers (except Knights).
-5. Prevent a move that leaves the moving player's King in check.
-6. Support captures, castling, en passant and pawn promotion.
-7. Detect check, checkmate and stalemate.
-8. Reject moves after the game has finished.
+> Interview note: say clearly that this is a simplified chess LLD. It demonstrates object modelling and patterns; it is not a complete chess rules engine.
 
-## 3. Non-functional requirements
+## 2. How to identify the classes
 
-- Maintainability: each class has one clear responsibility.
-- Extensibility: adding a game variant should not require rewriting every piece.
-- Correctness: centralize move validation and game-state transitions.
-- Testability: piece movement, board operations and game rules can be tested independently.
+Extract nouns from the requirements, then decide whether each needs its own responsibility.
 
-## 4. Out of scope
-
-Chess clocks, resignation, draw offers, threefold repetition, the 50-move rule, persistence, online multiplayer, matchmaking, AI, tournament administration and complete algebraic notation. The implementation is an educational model, not a tournament-certified chess engine.
-
-## 5. How to identify the classes
-
-Start with the requirements and extract nouns. Then ask whether each noun has identity/state, owns data, or has a distinct responsibility.
-
-| Candidate | Class/type? | Reason |
+| Candidate | Design choice | Why? |
 |---|---|---|
-| Game | Entity / aggregate root | Owns turn, status, board and the use case of making a move |
-| Board | Domain object | Owns the 8×8 piece arrangement |
-| Player | Entity | Has identity (name) and a color |
-| Piece | Abstract class | Common state and contract for all chess pieces |
-| King, Queen, Rook, Bishop, Knight, Pawn | Concrete classes | Each has different movement geometry |
-| Position | Value object | A row/column coordinate; equality is based on its values |
-| Move | Value object / command | Captures the player's move intent |
-| Color, PieceType, GameStatus | Enums | A fixed set of values, not entities |
-| MoveValidator | Possible separate service | Can be extracted if validation becomes too large |
-| ChessClock | Future entity/service | Needed only if timed games are in scope |
+| Game | Class | Controls turns and coordinates a move |
+| Board | Class | Stores the 64 squares and sets up the pieces |
+| Player | Class | Stores player name and color |
+| Piece | Class | Stores common piece data and its movement strategy |
+| Position | Value object | Represents a row/column coordinate |
+| MovementStrategy | Interface | Common contract for different movement rules |
+| KingMovementStrategy, etc. | Strategy implementations | Each class contains one piece's movement rule |
+| PieceFactory | Factory | Creates a Piece with the correct movement strategy |
+| Color, PieceType | Enums | Fixed set of values, not separate entities |
 
-**Important interview point:** don't create a class for every noun. A Square class is optional; in this implementation, Position plus the Board array is enough. A MoveHistory class is also a future extension, not a requirement for the current scope.
+**Why not create separate King, Queen, Rook classes?** In this simple version, all pieces have the same data. Their changing behavior is represented by MovementStrategy, so one Piece class is enough.
 
-## 6. Class responsibilities
+## 3. Class responsibilities
 
-- **Game:** entry point for gameplay. Checks whose turn it is, validates a move, applies it, switches turns and updates the game status.
-- **Board:** initializes and stores pieces, finds the King and prints the board. It does not decide whether a move is legal.
-- **Piece:** stores color, type and whether it has moved. Defines the polymorphic movement-shape contract.
-- **King / Queen / Rook / Bishop / Knight / Pawn:** implement their movement geometry.
-- **Player:** stores player name and assigned color.
-- **Position:** immutable coordinate with value-based equality.
-- **Move:** immutable description of from-square, to-square and optional promotion choice.
+- **Game:** checks whose turn it is, validates the requested move, updates the board and switches turns.
+- **Board:** stores pieces, initializes the starting position, checks whether a sliding path is clear and prints the board.
+- **Player:** represents a player and the color they control.
+- **Piece:** stores type, color and the strategy used to validate movement.
+- **MovementStrategy:** defines the movement contract.
+- **Concrete strategies:** implement King, Queen, Rook, Bishop, Knight and Pawn movement.
+- **PieceFactory:** creates the correct piece and attaches its movement strategy.
+- **Position:** represents a square using row and column.
 
-### Why is Piece abstract?
+## 4. Design patterns used
 
-All pieces share color, type and moved state, but movement differs. Game can work with the Piece abstraction while each subtype supplies its movement shape. This is inheritance plus runtime polymorphism.
+### Pattern 1: Strategy
 
-### Why is Move a separate class?
+**Problem:** Every chess piece moves differently. If we put all movement rules inside Game using a large switch statement, the Game class becomes difficult to maintain.
 
-A move is more than two method parameters. It may carry promotion choice and can later carry metadata such as notation, timestamp, captured piece or move number. It also makes validation and testing easier.
+**Solution:** Define one common interface, MovementStrategy, and create one implementation for each piece.
 
-## 7. Relationships
+Example:
 
-- Game has one Board.
-- Game has two Player objects.
-- Board contains zero or more Piece objects in its 64 cells.
-- Piece is a King, Queen, Rook, Bishop, Knight or Pawn.
-- Move references two Position value objects.
+    interface MovementStrategy {
+        boolean canMove(Piece piece, Board board, Position from, Position to);
+    }
 
-## 8. Move-validation flow
+    class KnightMovementStrategy implements MovementStrategy {
+        public boolean canMove(Piece piece, Board board, Position from, Position to) {
+            int rowDiff = Math.abs(to.row - from.row);
+            int colDiff = Math.abs(to.col - from.col);
+            return rowDiff * colDiff == 2;
+        }
+    }
 
-1. Confirm the game is active.
-2. Confirm the source square contains a piece belonging to the current player.
-3. Confirm the destination is on the board and does not contain a friendly piece.
-4. Check the piece's movement geometry.
-5. Check path obstruction for sliding pieces (Rook, Bishop and Queen).
-6. Apply special-move checks: castling, en passant and promotion.
-7. Simulate the move and verify that the moving player's King is not attacked.
-8. Apply the move, switch the turn and determine whether the next player is in check, checkmated or stalemated.
+**How it works:** Piece has a MovementStrategy. When Game asks the piece whether it can move, the piece delegates to its strategy. Game does not need to know whether the piece is a Knight or Bishop to call the common method.
 
-The important separation is: **piece movement shape is not the same as a legal chess move**. For example, a King may move one square geometrically, but that square may be attacked. Game checks the complete rule.
+**Real-world analogy:** A navigation app can choose a Car, Bike or Walking route. The caller uses the same interface, while each strategy calculates the route differently.
 
-## 9. Special rules modelled
+**Interview answer:** Strategy lets us change or add movement behavior without adding more conditional logic to Game.
 
-- **Castling:** King and eligible Rook must not have moved; squares between them must be empty; King cannot be in check or cross/land on an attacked square.
-- **En passant:** a pawn may capture the opposing pawn that just advanced two squares, but only on the immediately following move.
-- **Promotion:** a pawn reaching the last rank becomes a Queen by default; callers may explicitly choose Queen, Rook, Bishop or Knight.
-- **Check:** the current player's King is attacked.
-- **Checkmate:** the King is attacked and the player has no legal move.
-- **Stalemate:** the King is not attacked but the player has no legal move.
+### Pattern 2: Simple Factory
 
-The rules for checkmate and stalemate follow the core FIDE Laws of Chess. See [FIDE Laws of Chess](https://handbook.fide.com/chapter/E012023).
+**Problem:** We need to create six kinds of pieces, each with the correct movement strategy.
 
-## 10. Design principles and patterns
+**Solution:** PieceFactory.create(type, color) centralizes object creation and attaches the correct strategy.
 
-| Principle / pattern | Where | Why |
-|---|---|---|
-| Encapsulation | Board, Piece, Game | State is changed through controlled methods |
-| Inheritance | Piece subclasses | Reuse common piece state |
-| Polymorphism | canMoveShape() | Different pieces provide their own movement geometry |
-| Value Object | Position, Move | Immutable data with clear meaning |
-| Aggregate Root | Game | One place controls state transitions and protects invariants |
-| Single Responsibility | Board vs Game | Board stores; Game enforces rules and orchestrates play |
+**Real-world analogy:** A coffee machine receives the selected coffee type and creates the correct drink. The caller does not need to know all construction details.
 
-No Strategy or Observer pattern is forced into this small design. If variants or external consumers are introduced, they become useful extension points.
+**Interview answer:** Factory centralizes creation logic. If we add a new piece type, we update the factory and provide its strategy.
 
-## 11. Run the example
+## 5. How a move works
 
-Requires a JDK.
+1. Player asks to move a piece from one position to another.
+2. Game checks that both positions are on the board.
+3. Game checks that the source contains a piece of the current player's color.
+4. Game checks that the destination is not occupied by the player's own piece.
+5. Game asks the piece's strategy whether that movement is valid.
+6. The strategy checks its movement rule and, where needed, asks Board whether the path is clear.
+7. Board moves the piece; an opponent piece on the destination is captured.
+8. Game switches the turn.
 
-    cd LLD/Chess
+## 6. Important design decisions
+
+### Why does Game not contain every movement rule?
+Game coordinates the use case. MovementStrategy owns the piece-specific rule. This keeps Game small and demonstrates the Strategy pattern.
+
+### Why does Board check the path?
+Board owns the square arrangement, so it is the natural place to answer whether intermediate squares are occupied. It does not decide whose turn it is.
+
+### Why is Position a separate class?
+Passing a Position is clearer than passing unrelated row and column integers everywhere. It also gives us one place for board-boundary checks and value equality.
+
+### Why is PieceFactory separate?
+The Game and Board should not need to know which strategy object must be paired with each piece type.
+
+## 7. Run the code
+
+Requires a JDK. From this folder:
+
     javac Main.java
     java Main
 
-The demo plays Scholar's Mate:
+The demo performs:
+- White pawn: e2 to e4
+- Black pawn: e7 to e5
+- White Knight: g1 to f3
 
-    1. e4 e5
-    2. Bc4 Nc6
-    3. Qh5 Nf6
-    4. Qxf7#
+## 8. Interview follow-up questions
 
-Expected final status: WHITE_WON.
+### Q1. Which design patterns have you used?
+Strategy for piece movement and Simple Factory for creating pieces with the correct strategy.
 
-## 12. Interview follow-up questions and answers
+### Q2. Why Strategy instead of inheritance for every piece?
+The pieces share the same basic data (type and color). Their movement behavior varies. Composition with a strategy keeps that behavior separate and makes it easy to replace or extend. Inheritance is also a valid design, but this implementation uses Strategy to demonstrate interchangeable behavior.
 
-### Q1. Why is Game responsible for validating a move instead of Board?
-Board is a data structure that owns piece placement. Game owns business rules such as turns, check, checkmate and legal state transitions. Mixing them makes Board hard to reuse and test.
+### Q3. Why does Piece contain a MovementStrategy?
+This is composition: a Piece has a movement behavior. It delegates the movement check instead of implementing every rule itself.
 
-### Q2. Why do we need both Piece.canMoveShape() and Game.isLegalMove()?
-The piece method checks geometry only. Full legality also depends on blockers, friendly pieces, whose turn it is, King safety and special rules. A Knight's shape is valid even when the destination would expose its King; Game must reject that move.
+### Q4. What happens if we add a new piece?
+Create a new MovementStrategy implementation and add its creation mapping to PieceFactory. Game can continue using the same MovementStrategy interface.
 
-### Q3. Why use an abstract Piece class instead of an interface?
-All pieces share state (color, type, moved) and common behavior. An abstract class avoids duplicating that state. An interface would be useful if multiple unrelated hierarchies needed to promise a movement contract.
+### Q5. Why is PieceFactory not a full GoF Factory Method?
+It is a Simple Factory: one factory method selects and creates an object. It is useful, but it is not the formal Factory Method pattern with creator subclasses.
 
-### Q4. What is polymorphism here?
-Game holds a Piece reference and invokes canMoveShape(). The runtime object decides whether it moves like a Knight, Bishop, Rook, etc. Adding another piece type can be done by adding a subtype, subject to extending the rules where needed.
+### Q6. Why does Game validate the turn?
+Turn is game-level state, not a property of an individual piece or board square. Game coordinates the full use case.
 
-### Q5. Why is Position a value object?
-Two positions with the same row and column represent the same square. They have no independent identity, so equality and hash code are based on their values.
+### Q7. What is the difference between Strategy and Factory?
+Strategy chooses how behavior is performed. Factory centralizes how an object is created. In this design, the factory attaches the right movement strategy to a new piece.
 
-### Q6. How would you add move history and undo?
-Introduce MoveRecord containing the move, captured piece, previous en-passant target, castling/moved flags, promotion details and previous status. Game maintains a stack/deque of records. Undo restores the exact prior state. Avoid trying to reverse a move from only its from/to coordinates.
+### Q8. How would you add check and checkmate?
+Add a King-safety validation step in Game. Before accepting a move, temporarily apply it, check whether the moving player's King is attacked, and reject it if so. Then generate all legal moves for the opponent to distinguish checkmate from check. Keep this as a separate next step rather than mixing it into the beginner implementation.
 
-### Q7. How would you support undo without copying the whole board?
-Record the minimal state changed by each move (source, destination, captured square/piece, rook movement for castling, promotion replacement, previous flags and en-passant target). Apply the inverse record when undoing.
+### Q9. Where would you add castling, en passant and promotion?
+Add special-move handling in a separate rule/validator component once the basic movement design is clear. Avoid making every strategy responsible for the entire game state.
 
-### Q8. How would you add a ChessClock?
-Create a ChessClock class with remaining time per color, active side and last-start timestamp. Game starts/stops the appropriate clock after a valid move. Inject a Clock abstraction for deterministic tests.
+### Q10. How would you support online games?
+Add an API/application layer and persist the game state. Validate the player identity and turn on the server. Use a database version or optimistic locking to prevent simultaneous moves from overwriting each other.
 
-### Q9. How would you support online multiplayer?
-Keep Game as the domain model but add an application/API layer. Persist game state and move records, authenticate players, validate that the request belongs to the current player, and use optimistic locking/version numbers to prevent two concurrent moves from both succeeding.
+### Q11. How would you unit-test this design?
+Test each strategy independently (for example, Knight L-shape, Rook straight-line, Bishop diagonal), then test Game rules such as wrong player's turn, capturing an opponent piece, rejecting a friendly-piece destination and blocked paths.
 
-### Q10. What if legal move validation becomes too large?
-Extract a MoveValidator or rule-specific collaborators (for example CastlingRule, PawnRule, KingSafetyValidator). Keep Game as the coordinator and avoid one giant class. Do not split prematurely while the requirements are small.
+### Q12. Why not create a separate class for every square?
+A Position value object and a 2D array are enough for this scope. A Square class may be useful later if squares need their own metadata or behavior.
 
-### Q11. How would you add AI?
-Define a MoveProvider interface. A human move provider receives input; an AI provider evaluates legal moves and chooses one. Both submit a Move to the same Game.makeMove() method, so AI cannot bypass validation.
+## 9. Future improvements
 
-### Q12. How would you test this design?
-Unit-test each piece's movement geometry, blocked paths, turn ownership, self-check prevention, captures, castling restrictions, en passant expiry, promotion choices, checkmate, stalemate and rejection of moves after game completion. Add scenario tests for full games.
-
-### Q13. Why is the game status an enum?
-The status is a small, fixed set of mutually exclusive states. It does not need its own identity or lifecycle. If each state later gains substantial behavior, the State pattern could be considered.
-
-### Q14. What are the limitations of this implementation?
-It is a single-process teaching example. It does not implement clocks, repetition/50-move draw claims, persistence, network concurrency, AI or all tournament procedures. A production system needs tests against a trusted chess rules engine and authoritative rule coverage.
-
-## 13. Suggested next improvements
-
-1. Add MoveRecord and undo/redo.
-2. Add full move history and algebraic notation.
-3. Add draw rules (threefold repetition, 50-move rule and insufficient material).
-4. Add ChessClock and timeout handling.
-5. Add repository persistence and a REST API.
-6. Add a MoveProvider strategy for human vs AI play.
+Add these one at a time after understanding the current design:
+1. Check and King safety.
+2. Checkmate and stalemate.
+3. Castling, en passant and pawn promotion.
+4. Move history and undo.
+5. Chess clock.
+6. Persistence and online multiplayer.
