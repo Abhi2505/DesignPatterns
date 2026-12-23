@@ -83,33 +83,6 @@ interface MovementStrategy {
     boolean canMove(Piece piece, Board board, Position from, Position to);
 }
 
-// Common movement check for pieces that slide along a line.
-class SlidingMovementStrategy implements MovementStrategy {
-    private final int rowDirection;
-    private final int colDirection;
-    private final boolean diagonal;
-    private final boolean straight;
-
-    SlidingMovementStrategy(boolean diagonal, boolean straight) {
-        this.diagonal = diagonal;
-        this.straight = straight;
-        this.rowDirection = 0;
-        this.colDirection = 0;
-    }
-
-    @Override
-    public boolean canMove(Piece piece, Board board, Position from, Position to) {
-        int rowDiff = Math.abs(to.row - from.row);
-        int colDiff = Math.abs(to.col - from.col);
-
-        boolean isDiagonal = rowDiff == colDiff;
-        boolean isStraight = from.row == to.row || from.col == to.col;
-
-        if (!(diagonal && isDiagonal) && !(straight && isStraight)) return false;
-        return board.isPathClear(from, to);
-    }
-}
-
 class KingMovementStrategy implements MovementStrategy {
     public boolean canMove(Piece p, Board b, Position from, Position to) {
         return Math.max(Math.abs(to.row - from.row), Math.abs(to.col - from.col)) == 1;
