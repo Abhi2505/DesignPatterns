@@ -219,7 +219,8 @@ final class Game {
                 && (move.promotion==PieceType.KING || move.promotion==PieceType.PAWN)) return false;
         if(!(piece instanceof Pawn) && move.promotion!=null) return false;
         Piece target=board.get(move.to);
-        if(target!=null && target.getColor()==color) return false;
+        // The King is never captured; a legal move must resolve check instead.
+        if(target instanceof King || (target!=null && target.getColor()==color)) return false;
         if(piece instanceof King && Math.abs(move.to.col-move.from.col)==2) {
             if(!canCastle(move.from,move.to,color)) return false;
         } else if(!isPseudoLegal(move,piece)) return false;
