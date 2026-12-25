@@ -15,6 +15,8 @@ import java.util.*;
  * 1. Strategy: each piece receives a MovementStrategy. Game does not need
  *    a large switch statement to know how each piece moves.
  * 2. Simple Factory: PieceFactory creates the correct Piece + strategy.
+ * 3. Board Composition: Board contains 64 Block objects; each Block stores
+ *    zero or one Piece.
  *
  * Run:
  *   javac Main.java
@@ -71,6 +73,29 @@ class Position {
     @Override
     public String toString() {
         return "" + (char) ('a' + col) + (8 - row);
+    }
+}
+
+
+/*
+ * A Block represents ONE square on the chessboard.
+ * The board has 64 Blocks, but a Block may contain no Piece (null)
+ * or exactly one Piece.
+ */
+class Block {
+    private final Position position;
+    private Piece piece; // null means this square is empty
+
+    Block(Position position) {
+        this.position = position;
+    }
+
+    Position getPosition() { return position; }
+    Piece getPiece() { return piece; }
+    void setPiece(Piece piece) { this.piece = piece; }
+
+    boolean isEmpty() {
+        return piece == null;
     }
 }
 
@@ -194,21 +219,34 @@ class PieceFactory {
     }
 }
 
-// Board only stores pieces and knows how to set up / display the board.
+// Board owns 64 Block objects. Each Block represents one square.
 class Board {
-    private final Piece[][] squares = new Piece[8][8];
+    private final Block[][] blocks = new Block[8][8];
 
     Board() {
+        // First create all 64 squares. They are empty until pieces are placed.
+        for (int row = 0; row < 8; row++) {
+            for (int col = 0; col < 8; col++) {
+                blocks[row][col] = new Block(new Position(row, col));
+            }
+        }
         setup();
     }
 
-    Piece getPiece(Position position) {
+    Block getBlock(Position position) {
         if (!position.isInsideBoard()) return null;
-        return squares[position.row][position.col];
+        return blocks[position.row][position.col];
+    }
+
+    Piece getPiece(Position position) {
+        Block block = getBlock(position);
+        return block == null ? null : block.getPiece();
     }
 
     void setPiece(Position position, Piece piece) {
-        squares[position.row][position.col] = piece;
+        Block block = getBlock(position);
+        if (block == null) throw new IllegalArgumentException("Position is outside the board");
+        block.setPiece(piece);
     }
 
     void movePiece(Position from, Position to) {
@@ -225,7 +263,7 @@ class Board {
         int col = from.col + colStep;
 
         while (row != to.row || col != to.col) {
-            if (squares[row][col] != null) return false;
+            if (!blocks[row][col].isEmpty()) return false;
             row += rowStep;
             col += colStep;
         }
@@ -251,7 +289,7 @@ class Board {
         for (int row = 0; row < 8; row++) {
             System.out.print((8 - row) + " ");
             for (int col = 0; col < 8; col++) {
-                Piece piece = squares[row][col];
+                Piece piece = blocks[row][col].getPiece();
                 System.out.print((piece == null ? "." : piece.getSymbol()) + " ");
             }
             System.out.println(8 - row);
