@@ -25,7 +25,8 @@ Extract nouns from the requirements, then decide whether each needs its own resp
 | Candidate | Design choice | Why? |
 |---|---|---|
 | Game | Class | Controls turns and coordinates a move |
-| Board | Class | Stores the 64 squares and sets up the pieces |
+| Board | Class | Owns 64 Block objects and sets up the pieces |
+| Block | Class | Represents one square; stores its Position and zero or one Piece |
 | Player | Class | Stores player name and color |
 | Piece | Class | Stores common piece data and its movement strategy |
 | Position | Value object | Represents a row/column coordinate |
@@ -39,7 +40,8 @@ Extract nouns from the requirements, then decide whether each needs its own resp
 ## 3. Class responsibilities
 
 - **Game:** checks whose turn it is, validates the requested move, updates the board and switches turns.
-- **Board:** stores pieces, initializes the starting position, checks whether a sliding path is clear and prints the board.
+- **Board:** creates and owns 64 Block objects, initializes the starting position, checks whether a sliding path is clear and prints the board.
+- **Block:** represents one square on the board. It stores its Position and either one Piece or null when empty. It does not decide whether a move is legal.
 - **Player:** represents a player and the color they control.
 - **Piece:** stores type, color and the strategy used to validate movement.
 - **MovementStrategy:** defines the movement contract.
@@ -101,6 +103,12 @@ Example:
 ### Why does Game not contain every movement rule?
 Game coordinates the use case. MovementStrategy owns the piece-specific rule. This keeps Game small and demonstrates the Strategy pattern.
 
+### Why does Board contain Block objects?
+A chessboard has 64 squares, not 64 pieces. Board creates a 2D array of 64 Block objects. Each Block represents one square and stores zero or one Piece. At the beginning of a standard game, 32 Blocks contain pieces and 32 are empty.
+
+### Why keep Block simple?
+Block stores square data (its Position and current Piece). It does not decide whether a move is legal. Game coordinates a move, the Piece delegates movement rules to its strategy, and Board checks the path between squares. This keeps responsibilities separate.
+
 ### Why does Board check the path?
 Board owns the square arrangement, so it is the natural place to answer whether intermediate squares are occupied. It does not decide whose turn it is.
 
@@ -157,8 +165,11 @@ Add an API/application layer and persist the game state. Validate the player ide
 ### Q11. How would you unit-test this design?
 Test each strategy independently (for example, Knight L-shape, Rook straight-line, Bishop diagonal), then test Game rules such as wrong player's turn, capturing an opponent piece, rejecting a friendly-piece destination and blocked paths.
 
-### Q12. Why not create a separate class for every square?
-A Position value object and a 2D array are enough for this scope. A Square class may be useful later if squares need their own metadata or behavior.
+### Q12. Why create a Block class instead of storing Piece[][] directly?
+Piece[][] is a simpler valid design when a square has no independent data or behavior. Here, Block makes each square explicit and stores its Position and optional Piece. Board therefore contains 64 Blocks, not 64 Pieces.
+
+### Q13. Does every Block contain a Piece?
+No. Every Block exists as a square, but its Piece reference can be null. At the beginning, 32 Blocks contain pieces and 32 Blocks are empty.
 
 ## 9. Future improvements
 
