@@ -1,431 +1,344 @@
-# Parking Lot — Low Level Design
+# Parking Lot — Multi-Floor LLD (Interview-Oriented)
 
-A beginner-friendly Java implementation for LLD and machine-coding interview practice. It covers compatible spot allocation, ticket generation, parking fee calculation, exit validation, and spot reuse.
+A Java machine-coding / low-level-design example for a mall or airport parking lot. A vehicle enters through one of several gates, receives the smallest compatible spot (nearest floor first among equally sized spots), gets a ticket, and pays an hourly fee when exiting.
 
-## 1. Problem statement
+This design focuses on the topics interviewers commonly explore: object modelling, spot compatibility, allocation strategy, concurrent gates, ticket lifecycle, exception handling, and the boundary between in-process concurrency and distributed systems.
 
-Design a parking lot that supports two vehicle categories: two-wheelers and four-wheelers. When a vehicle enters, find a compatible empty spot and issue a ticket. When it exits, validate the ticket, calculate the fee, and make the spot available again.
+## 1. Requirements clarification
 
-This is intentionally a small first version. It is easier to explain and extend than a design with many unnecessary classes.
+A good interview starts with questions, not classes. State assumptions before coding.
 
-## 2. Requirements
-
-### Functional requirements
-
-1. Create a parking lot with a configured number of two-wheeler and four-wheeler spots.
-2. A vehicle can use only a spot of its category.
-3. Reject a vehicle that is already parked.
-4. Allocate the first available compatible spot.
-5. Issue a ticket containing ticket ID, vehicle number, vehicle type, spot ID, and entry time.
-6. On exit, validate the ticket, calculate the fee, free the spot, and invalidate the ticket.
-7. Reject invalid or already-used tickets.
-8. Allow a freed spot to be reused.
-
-### Assumptions
-
-- In-memory demo; data is lost when the process stops.
-- Calls through the same ParkingLot instance are synchronized within one JVM.
-- Fee is charged per started hour, with a minimum charge of one hour.
-- The demo uses whole rupees (long) for simplicity. Production billing should define currency, tax, and rounding rules.
-
-## 3. Identify classes from requirements
-
-Extract nouns, then decide whether each needs its own data and responsibility.
-
-| Candidate | Design choice | Responsibility |
-|---|---|---|
-| Vehicle | Class | Registration number and vehicle type |
-| VehicleType | Enum | Two-wheeler and four-wheeler categories |
-| ParkingSpot | Class | One physical spot and its current vehicle |
-| ParkingTicket | Class | Parking session details and entry time |
-| ParkingLot | Class | Owns spots and coordinates park/unpark |
-| ParkingFeeStrategy | Interface | Contract for fee calculation |
-| HourlyParkingFeeStrategy | Class | Calculates fee using hourly rates |
-| ParkingFullException | Exception | No compatible spot is available |
-| InvalidTicketException | Exception | Ticket is invalid or already used |
-
-**Why no Bike and Car subclasses?** The current requirements only need a vehicle number and category. One Vehicle class plus VehicleType is simpler. Add subclasses only when categories have genuinely different data or behavior.
-
-**Why no ParkingFloor?** The first version has one collection of spots. Add ParkingFloor when requirements include multiple floors or floor-level operations.
-
-## 4. Class relationships
-
-```text
-              ParkingFeeStrategy
-                       ^
-                       |
-           HourlyParkingFeeStrategy
-
-Vehicle ----> ParkingTicket ----> ParkingSpot
-                  ^
-                  |
-              ParkingLot
-       (owns spots and active tickets)
-```
-
-- ParkingLot creates and owns ParkingSpot objects.
-- ParkingSpot holds zero or one Vehicle.
-- ParkingLot.park() creates a ParkingTicket after occupying a spot.
-- ParkingLot.unpark() uses the ticket to find and release the spot.
-- ParkingLot depends on the ParkingFeeStrategy interface, not one concrete pricing class.
-
-## 5. Main flow
-
-### A. Vehicle enters — park(vehicle)
-
-1. Check that the vehicle is not already parked.
-2. Find the first available spot whose supported type matches the vehicle.
-3. If no compatible spot exists, throw ParkingFullException.
-4. Occupy the spot.
-5. Create a ticket with a unique ID, vehicle details, spot ID, and entry time.
-6. Store the active ticket and return it.
-
-### B. Vehicle exits — unpark(ticketId, feeStrategy)
-
-1. Look up the ticket ID in the active-ticket map.
-2. If it does not exist, reject it. This also prevents ticket reuse.
-3. Find the spot recorded on the ticket and verify that it contains the same vehicle.
-4. Ask the fee strategy to calculate the amount.
-5. Vacate the spot and remove the ticket from active records.
-6. Return the fee.
-
-Fee calculation happens before releasing the spot. If fee calculation fails, the parking state remains unchanged.
-
-## 6. Important design decisions
-
-### Why does ParkingSpot store a Vehicle instead of an isEmpty boolean?
-
-The vehicle reference already tells us whether the spot is occupied:
-- parkedVehicle == null means empty.
-- parkedVehicle != null means occupied.
-
-Keeping both a boolean and a vehicle reference can create inconsistent states. Derive availability from the vehicle reference instead.
-
-### Why does ParkingLot own the spots?
-
-The lot allocates spots, tracks active tickets, and coordinates entry and exit. Keeping the spot collection inside ParkingLot makes ownership clear.
-
-### Why does the ticket store spot ID and entry time?
-
-The ticket connects the parking session to the exact spot and records when billing begins. On exit, the system can identify which spot to release and how long the vehicle stayed.
-
-### Why use two maps?
-
-- activeTicketsById provides O(1) average ticket lookup.
-- activeTicketIdByVehicle provides O(1) average duplicate-vehicle validation.
-
-A small demo could scan tickets instead, but maps make the intended lookups efficient and explicit.
-
-### Why use ParkingFeeStrategy?
-
-Different lots may use hourly, flat, weekend, or vehicle-specific pricing. ParkingLot should coordinate parking, not contain every pricing formula. Strategy lets us replace the fee rule without rewriting the parking workflow.
-
-### Why not use Singleton for ParkingLot?
-
-The domain may contain multiple parking locations, and Singleton introduces global state that makes testing and lifecycle management harder. Create a ParkingLot and pass it where needed. If an interviewer explicitly requires one process-wide instance, discuss a thread-safe Singleton as an implementation choice, not as a mandatory domain rule.
-
-## 7. Design pattern: Strategy
-
-**Problem:** Fee rules may change by vehicle type, duration, day, or parking policy. Putting every condition inside ParkingLot.unpark() makes the class harder to change.
-
-**Solution:** ParkingFeeStrategy defines calculateFee(). HourlyParkingFeeStrategy is one implementation. ParkingLot receives the strategy and delegates fee calculation to it.
-
-**Interview answer:** Strategy encapsulates a family of fee algorithms behind one interface. We can add weekend or flat-fee pricing without changing the parking workflow.
-
-The first-available spot selection is deliberately a simple loop. If spot selection becomes complex (nearest lift, EV charger, accessible spot), introduce a separate SpotAllocationStrategy.
-
-## 8. Complexity
-
-Let S be the number of parking spots and T the number of active tickets.
-
-| Operation | Complexity | Reason |
-|---|---:|---|
-| Find compatible free spot | O(S) | Scans spots in creation order |
-| Park | O(S) | Spot scan dominates; map operations are O(1) average |
-| Unpark by ticket ID | O(1) average | HashMap lookup and direct spot lookup |
-| Check duplicate vehicle | O(1) average | HashMap lookup |
-| Count available spots by type | O(S) | Scans all spots |
-
-For a large lot, maintain available-spot collections per category to make allocation close to O(1), while handling concurrency and stale entries carefully.
-
-## 9. Run locally
-
-From the repository root:
-
-```bash
-cd LLD/ParkingLot
-javac Main.java
-java Main
-```
-
-Only the Java standard library is used.
-
-## 10. Interview follow-up questions
-
-### Q1. Why is ParkingLot not a Singleton?
-
-The domain may contain multiple parking locations, and Singleton introduces global state that makes testing harder. Pass the required lot instance. If the interviewer explicitly requires one instance per process, explain a thread-safe Singleton, but do not add it without a requirement.
-
-### Q2. How would you support multiple floors?
-
-Introduce ParkingFloor. Each floor owns its spots and exposes available spots by vehicle type. ParkingLot owns a list of floors and asks each floor for a compatible spot. The ticket should store both floor ID and spot ID.
-
-### Q3. How would you support SUVs, buses, and different spot sizes?
-
-Replace the simple type match with a SpotSize/VehicleSize model and a compatibility rule such as spot.canFit(vehicle). For example, a large spot may fit a motorcycle or car, while a motorcycle-only spot cannot fit a car. Define clearly whether larger spots can be used by smaller vehicles.
-
-### Q4. How would you find a spot near an elevator or entrance?
-
-Introduce SpotAllocationStrategy, such as NearestEntranceStrategy or FirstAvailableStrategy. The strategy chooses among eligible spots. The final claim must still be atomic so two requests cannot reserve the same spot.
-
-### Q5. What if two vehicles try to take the last spot at the same time?
-
-In this example, park() is synchronized, so calls through the same ParkingLot instance execute one at a time in one JVM. The first request occupies the spot; the second sees no free spot. With multiple servers, synchronized is insufficient. Use a database transaction with a conditional update/row lock or another shared atomic reservation mechanism.
-
-### Q6. What if a customer loses the ticket?
-
-The current version rejects an unknown ticket. A real system could verify the vehicle registration, entry-camera record, or another proof of entry, then issue a controlled replacement ticket. Add an audit trail and require an authorized attendant; do not free a spot based only on an unverified vehicle number.
-
-### Q7. How do you prevent a ticket from being used twice?
-
-After successful exit, remove it from activeTicketsById. A second unpark request cannot find it and receives InvalidTicketException. In a persistent system, store ticket status (ACTIVE/CLOSED/LOST) and update it transactionally.
-
-### Q8. How would you change pricing for weekends or night hours?
-
-Add another ParkingFeeStrategy implementation, such as WeekendParkingFeeStrategy or TimeSlabParkingFeeStrategy. Inject the selected strategy. Avoid a large nested conditional inside ParkingLot.
-
-### Q9. Should money be stored as double?
-
-No. Floating-point arithmetic can introduce rounding errors. Use integer minor units (paise/cents) or BigDecimal, and define rounding and tax rules. This example uses whole rupees represented by long only to keep the first version easy to follow.
-
-### Q10. What if payment fails during exit?
-
-The demo calculates a fee but does not process payment. A real workflow should define whether the spot is released before or after payment, model payment status separately, make payment requests idempotent, and support attendant overrides.
-
-### Q11. How would you avoid scanning all spots for every vehicle?
-
-Maintain an available-spot collection per category (for example, a queue or ordered set). On park, remove the selected spot; on unpark, add it back. Protect updates so a spot cannot be allocated twice. The current O(S) scan is intentionally simpler for learning and small lots.
-
-### Q12. How would you add reservations?
-
-Introduce a reservation with expiry time and status. A reservation temporarily claims an eligible spot; expired reservations release it. Define whether reserved spots can be used by walk-ins and ensure expiry and arrival cannot race.
-
-### Q13. How would you persist parking state?
-
-Store spots, vehicles, tickets, and ticket status in a database. Use a transaction for spot allocation and ticket creation. Add unique constraints for active vehicle sessions and ticket IDs. On restart, rebuild availability from persisted active sessions rather than assuming every spot is empty.
-
-## 11. Intentionally out of scope
-
-- Multiple floors and parking locations.
-- Spot reservations and expiry.
-- EV charging and accessible/premium spots.
-- Lost-ticket recovery and manual override.
-- Payment gateway, receipts, tax, and refunds.
-- Camera/ANPR integration and vehicle identity verification.
-- Database persistence and distributed locking.
-- Real-time display boards and notifications.
-
-These are extension points for interview discussion; they are not implemented in this version.
-
-
----
-
-## 12. Interview walkthrough: how to drive the discussion
-
-Do not start by writing classes immediately. In an interview, first clarify the scope, state assumptions, identify the core use cases, and then design the smallest model that satisfies them.
-
-### Step 1 — Clarify requirements
-
-Ask the interviewer questions such as:
-
-1. Is this one parking lot or a chain of parking lots?
-2. Does the lot have multiple floors?
-3. Which vehicle categories and spot sizes are supported?
-4. Can a larger spot accommodate a smaller vehicle?
-5. Is spot allocation first-available, nearest-to-entry, or based on another preference?
-6. Do customers reserve spots in advance, or is it walk-in only?
-7. Is payment part of this design? Which pricing rules apply?
-8. Do we need multiple entry/exit gates and display boards?
-9. Should the design support concurrent requests from multiple application servers?
-10. Is persistence required, or is an in-memory machine-coding solution sufficient?
-
-For this repository's first version, assume one lot, one process, two vehicle categories, first-compatible-spot allocation, ticket-based exit, and hourly pricing. Explicitly call out the omitted requirements instead of silently assuming they are implemented.
-
-### Step 2 — Identify the main use cases
-
-| Use case | Main responsibility |
+| Ask the interviewer | Assumption in this version |
 |---|---|
-| Park a vehicle | Find and claim a compatible spot; issue a ticket |
-| Exit the lot | Validate ticket; calculate fee; release spot |
-| Check availability | Count or list free spots by category/floor |
-| Configure pricing | Select a fee policy |
-| Handle a full lot | Reject parking cleanly |
-| Handle invalid/reused ticket | Reject exit without changing occupancy |
+| How many floors? | Multiple floors; each spot stores its floor number. |
+| Which spot sizes? | SMALL, MEDIUM, LARGE. |
+| Which vehicle types? | BIKE, CAR, TRUCK. |
+| What fits where? | Bike: small/medium/large; car: medium/large; truck: large only. |
+| Which spot does a vehicle get? | Smallest compatible size first; nearest floor to the entry gate next; spot ID breaks ties. |
+| Can multiple gates operate simultaneously? | Yes. Multiple threads may call park/exit at the same time in one JVM. |
+| How is parking charged? | Hourly rate depends on vehicle type; every started hour is charged, minimum one hour. |
+| What if the lot is full or a ticket is invalid? | Throw a clear domain exception carrying an HTTP status. |
+| Payments, reservations, valet? | Out of scope and not implemented. |
+| Multiple application servers? | Discussed as a production extension; in-memory CAS is not distributed coordination. |
 
-### Step 3 — Explain the core entities
+### Exact allocation interpretation
 
-- **ParkingLot:** top-level coordinator; owns floors/spots and active sessions in the simple design.
-- **ParkingFloor:** optional extension; groups spots and can expose floor-level availability.
-- **ParkingSpot:** one physical space; knows its size/type and current occupancy.
-- **Vehicle:** registration/identity and vehicle characteristics.
-- **ParkingTicket:** one parking session, linking a vehicle to a spot and recording entry time.
-- **ParkingFeeStrategy:** pricing contract; keeps pricing rules out of the lot workflow.
-- **Payment:** optional separate concept for payment amount, status, method, and transaction reference.
-- **EntryGate / ExitGate:** optional boundary objects for gate-specific operations; they should delegate core rules to services rather than duplicate them.
+“Smallest that fits, nearest first” is implemented as:
 
-### Step 4 — Explain the important relationships
+1. Prefer the smallest compatible spot size.
+2. Among spots of that size, choose the floor closest to the entry gate's floor.
+3. If still tied, choose the spot with the lexicographically smaller ID.
+4. If no spot of the preferred size is free, try the next compatible size.
 
-```text
+For example, a car prefers a MEDIUM spot over a LARGE spot, even if the large spot is on a closer floor. If all medium spots are occupied, it can use a large spot.
+
+This is an explicit policy choice. If the interviewer means “nearest spot regardless of size,” change the comparator order and explain the trade-off.
+
+## 2. Core use cases
+
+### Vehicle entry
+1. Validate vehicle and entry-floor input.
+2. Reserve the vehicle plate in the active-vehicle map so the same vehicle cannot enter through two gates concurrently.
+3. Collect currently free spots that fit the vehicle.
+4. Ask SpotStrategy to choose the best candidate.
+5. Atomically claim the chosen spot using compare-and-set (CAS).
+6. If another gate wins that spot first, recalculate and try another candidate.
+7. Create and return a ticket.
+
+### Vehicle exit
+1. Find the active ticket.
+2. Calculate the fee using the pricing strategy.
+3. Atomically remove the ticket from active tickets. Only one concurrent exit request can win.
+4. Free the exact spot associated with the ticket and remove the vehicle's active-session record.
+5. Reject a second use of the same ticket.
+
+## 3. Class responsibilities
+
+| Class / enum | Responsibility |
+|---|---|
+| SpotSize | Ordered physical spot sizes: SMALL, MEDIUM, LARGE. |
+| VehicleType | Vehicle category, compatible spot sizes, and hourly rate in paise. |
+| Vehicle | Plate number and vehicle type. |
+| ParkingSpot | Spot ID, floor, size, and atomic occupancy state. |
+| Ticket | Immutable details of one parking session. |
+| ParkingException | Base domain exception with HTTP status metadata. |
+| InvalidInputException | Invalid plate, ticket input, floor, or time (400). |
+| TicketNotFoundException | No active ticket exists (404). |
+| ParkingConflictException | Duplicate active vehicle (409). |
+| ParkingLotFullException | No compatible spot available (409). |
+| SpotStrategy | Contract for selecting a spot. |
+| SmallestFitNearestStrategy | Smallest compatible size, then nearest floor. |
+| ParkingFeeStrategy | Contract for fee calculation. |
+| HourlyParkingFeeStrategy | Charges each started hour at the vehicle's rate. |
+| ParkingLot | Coordinates allocation, active tickets, entry, exit, and availability. |
+| Main | Demonstrates normal parking, exit, duplicate ticket rejection, and a concurrent last-spot race. |
+
+### Relationship sketch
+
+~~~text
 ParkingLot
-  ├── owns 1..* ParkingFloor (when multi-floor is required)
-  │      └── owns 1..* ParkingSpot
-  ├── coordinates active ParkingTicket sessions
-  └── uses ParkingFeeStrategy
+  ├── has many ParkingSpot
+  ├── uses SpotStrategy
+  ├── uses ParkingFeeStrategy (on exit)
+  ├── tracks active Ticket records
+  └── tracks active vehicle plates
 
-ParkingTicket
-  ├── refers to one Vehicle
+VehicleType
+  ├── knows compatible SpotSize values
+  └── knows hourly rate
+
+Ticket
+  ├── refers to one Vehicle (plate + type snapshot)
   └── refers to one ParkingSpot
 
 ParkingSpot
-  └── holds zero or one parked Vehicle
-```
+  └── atomically holds zero or one Vehicle
+~~~
 
-The current code deliberately skips ParkingFloor and Gate classes because its stated scope is a single-floor, in-memory exercise. Add them only when the requirements justify them.
+A separate ParkingFloor class is not necessary for this compact version: each spot has a floor number and the lot searches across them. If floors gain their own behavior—availability boards, closures, access rules, or maintenance—introduce ParkingFloor to own its spots.
 
-### Step 5 — Describe the APIs before implementation
+EntryGate and ExitGate are also omitted as classes. The entry gate's floor is passed into park(...). In a larger application, gate objects/controllers can call the parking service without owning allocation rules.
 
-A reasonable service-level API for a larger version could be:
+## 4. Important code decisions
 
-| API | Purpose |
+### Why are SpotSize and VehicleType separate enums?
+SpotSize describes the physical space, while VehicleType describes the vehicle and its compatibility requirements. Compatibility belongs in a clear rule between the two. This avoids confusing a vehicle category with a physical capacity.
+
+### Why is the compatibility list ordered?
+The list represents preference, not just a yes/no set:
+- Bike: SMALL, then MEDIUM, then LARGE.
+- Car: MEDIUM, then LARGE.
+- Truck: LARGE.
+
+The fit preference lets the strategy compare compatible sizes without hardcoding conditions for every vehicle type.
+
+### Why use SpotStrategy?
+Spot selection is a policy that may change: smallest-fit-nearest, nearest entrance, EV charger first, or accessible spot first. Strategy makes it possible to replace the allocation algorithm without rewriting the park/unpark workflow.
+
+### Why use AtomicReference in ParkingSpot?
+A plain check-then-set is unsafe:
+
+~~~java
+if (spot.isFree()) {
+    spot.park(vehicle);
+}
+~~~
+
+Two threads can both observe the spot as free before either parks.
+
+Instead, compareAndSet(null, vehicle) performs the check and state transition atomically. Only one thread can change the reference from null to its vehicle. A losing gate tries another candidate.
+
+Important: isFree() is only used to build a candidate list. It is not the final ownership decision. tryPark() is the final atomic claim.
+
+### Why reserve the plate with putIfAbsent?
+Two gates could receive the same vehicle at nearly the same time. putIfAbsent ensures only one request creates an active entry attempt for that plate. The temporary reservation is replaced with the ticket ID after successful allocation and removed if allocation fails.
+
+### Why use ConcurrentHashMap for active tickets?
+Ticket lookups and removals can happen from multiple exit gates. Conditional removal is atomic, so only one concurrent exit can close a given active ticket.
+
+### Why use UUID ticket IDs?
+A process-local integer can collide after restart or across application servers. UUIDs are a simple choice for unique ticket identifiers. A production system could use database-generated IDs or ULIDs as well.
+
+### Why do exceptions carry HTTP status codes?
+The domain layer communicates the kind of failure: invalid input is 400, missing/closed ticket is 404, and state conflicts/full lot are 409. A Spring REST controller advice can map these exceptions to HTTP responses. This is a plain Java example; it does not include Spring controllers or RestControllerAdvice.
+
+### Why store money as paise in a long?
+Floating-point types such as double can introduce rounding errors. Use integer minor units or BigDecimal in production. Rates in VehicleType are paise per hour.
+
+### Why not use Singleton?
+A parking system can manage multiple physical lots. A global singleton makes testing and lifecycle management harder. Create the required ParkingLot instance and inject/pass it to the relevant service.
+
+## 5. Concurrency: the interview-critical part
+
+| Situation | Risk | Handling in this code | Important limitation |
+|---|---|---|---|
+| Two entry gates want the same spot | Both observe it as free | AtomicReference.compareAndSet lets only one claim it | CAS protects only this JVM |
+| Entry and exit overlap | A spot is being freed while another request allocates | tryPark and tryFree perform atomic state transitions | Availability counts are snapshots |
+| Same vehicle reaches two entry gates | Two active tickets for one plate | ConcurrentHashMap.putIfAbsent reserves the plate | Shared only within this process |
+| Same ticket reaches two exit gates | Two exits free/charge the same session | Conditional ticket removal lets only one request close it | Payment needs its own idempotency |
+| Multiple application servers share one lot | Each server has its own in-memory CAS state | Move the final claim to shared authoritative storage | A local Java lock/CAS cannot coordinate servers |
+
+### Why not synchronize the whole park method?
+A synchronized park() method is a valid simple solution inside one JVM. However, it serializes all parking attempts through that ParkingLot object, even when they target different spots.
+
+Per-spot CAS allows unrelated spots to be claimed concurrently. This is a trade-off, not a claim that synchronized is always wrong. For a small machine-coding exercise, synchronized can be easier to reason about. Explain both and choose based on the requirement.
+
+### What if there are multiple servers?
+The current code is an in-memory, single-process implementation. If Server A and Server B each have their own copy of ParkingSpot, each process can successfully CAS its own copy. That can allocate the same logical spot twice.
+
+For a multi-server deployment, the database (or another shared coordinator) must decide who owns the spot. One possible SQL approach is:
+
+~~~sql
+UPDATE parking_spot
+SET occupied_by = :plate,
+    status = 'OCCUPIED'
+WHERE spot_id = :spotId
+  AND status = 'FREE';
+~~~
+
+If the update affects one row, the caller claimed the spot. If it affects zero rows, another request won or the spot was not free. Ticket creation and spot claim should be committed in the same database transaction.
+
+A row lock (SELECT FOR UPDATE) is another option. A Redis lock may help coordinate work, but the database should still enforce authoritative state with constraints/conditional updates. A local synchronized block or CAS does not protect multiple servers.
+
+## 6. Complexity
+
+Let S be the total number of spots and T the number of active tickets.
+
+| Operation | Complexity | Explanation |
+|---|---:|---|
+| Build free compatible candidates | O(S) | Scans all spots |
+| Choose best candidate | O(S) | min is a linear reduction; it does not sort the list |
+| Overall spot selection | O(S) | Candidate scan plus minimum selection |
+| Ticket lookup | O(1) average | ConcurrentHashMap |
+| Conditional ticket removal | O(1) average | ConcurrentHashMap |
+| Count free spots | O(S) | Scans all spots |
+
+For a very large lot, maintain ordered available-spot structures per size/floor to reduce search time. Treat those structures as an optimization; the final spot claim must remain atomic.
+
+## 7. Run locally
+
+From the repository root:
+
+~~~bash
+cd LLD/ParkingLot
+javac Main.java
+java Main
+~~~
+
+Only the Java standard library is used. The concurrent last-spot demonstration has nondeterministic thread ordering, but exactly one of its two requests should park successfully.
+
+## 8. Interview questions and model answers
+
+Try answering each question aloud before reading the suggested answer.
+
+### Q1. How do you clarify the Parking Lot requirements?
+**Answer:** Ask about floors, vehicle types, spot sizes, compatibility, allocation preference, number of gates, concurrency, fee rules, ticket lifecycle, persistence, and out-of-scope features such as reservations and payments. State assumptions before coding.
+
+### Q2. Why are SpotSize and VehicleType separate enums?
+**Answer:** SpotSize describes the physical space, while VehicleType describes the vehicle. Compatibility is a rule between the two. This avoids confusing vehicle category with physical capacity.
+
+### Q3. How does a bike, car, and truck fit?
+**Answer:** In this version, a bike can use small, medium, or large; a car can use medium or large; a truck can use large only. Compatibility is declared in VehicleType and can be changed if the interviewer specifies different rules.
+
+### Q4. A car can use medium or large. Which does it get?
+**Answer:** The strategy prefers the smallest compatible size, so medium is selected first. If all medium spots are occupied, it can use a large spot. Among spots of the selected size, it chooses the nearest floor to the entry gate.
+
+### Q5. What does nearest mean in this implementation?
+**Answer:** It means the smallest absolute difference between the spot's floor number and the entry gate's floor number. If the interviewer means physical walking distance, model actual gate-to-spot distance or a route graph instead of assuming floor difference is sufficient.
+
+### Q6. Why extract SpotStrategy?
+**Answer:** Allocation rules change independently from the park/unpark workflow. Strategy makes it possible to replace smallest-fit-nearest with nearest-entrance, EV-first, or another policy without rewriting ParkingLot.
+
+### Q7. Two gates see the same spot as free. How do you prevent double allocation?
+**Answer:** A free check alone is not enough because both threads may observe the spot before either claims it. compareAndSet(null, vehicle) atomically changes the spot from free to occupied. Only one thread succeeds; the loser chooses another candidate.
+
+### Q8. Why not just use a volatile boolean for spot availability?
+**Answer:** volatile makes reads and writes visible across threads, but it does not make a compound check-then-set operation atomic. Two threads can both read true and then both write false. CAS combines the check and update into one atomic operation.
+
+### Q9. Why not synchronize the whole park method?
+**Answer:** It is correct within one JVM, but it serializes all park calls through that object. Per-spot CAS allows two threads to claim different spots concurrently. For a simple design, synchronized is a valid alternative; explain the throughput and simplicity trade-off.
+
+### Q10. Does AtomicReference solve concurrency across multiple application servers?
+**Answer:** No. Each JVM has its own AtomicReference. Two servers can each claim their local copy. For multiple servers, use a shared database transaction/conditional update or another shared atomic coordinator, with a database constraint as a final guard.
+
+### Q11. What happens if the selected spot is claimed before this thread reaches tryPark()?
+**Answer:** tryPark() returns false because CAS expected a null reference but found an occupied spot. The request recalculates the free candidate list and tries again. The earlier isFree() result is only a snapshot.
+
+### Q12. What if a vehicle reaches two entry gates simultaneously?
+**Answer:** Reserve the normalized plate number with putIfAbsent before allocating a spot. Only one request can create an active entry attempt for that plate. The temporary reservation is replaced with the ticket ID after success and removed if parking fails.
+
+### Q13. What if the lot is full?
+**Answer:** Throw ParkingLotFullException. The example maps it to HTTP 409 Conflict because the requested allocation cannot be completed in the current lot state. The API layer can translate the exception into a consistent error response.
+
+### Q14. Why are exceptions associated with HTTP status codes?
+**Answer:** It makes the intended API mapping explicit: invalid input is 400, missing/closed ticket is 404, and state conflicts/full lot are 409. In Spring, RestControllerAdvice can map these domain exceptions to response bodies. The core LLD should not depend on Spring.
+
+### Q15. How do you prevent a ticket from being used twice?
+**Answer:** On exit, retrieve the ticket and use conditional map removal. Only one exit request can successfully remove that exact ticket. A later request finds no active ticket and receives TicketNotFoundException. A persistent system should use an atomic ACTIVE-to-CLOSED status transition.
+
+### Q16. What if two exit gates process the same ticket concurrently?
+**Answer:** Both may initially read the ticket, but only one can successfully remove that exact ticket. The winner frees the spot. The loser gets a not-found/already-closed response and must not free the spot again.
+
+### Q17. Why calculate the fee before removing the ticket?
+**Answer:** If fee calculation fails because the exit time is invalid or the pricing strategy throws, the active ticket and occupied spot remain unchanged. Once calculation succeeds, conditional ticket removal chooses the one exit request allowed to complete.
+
+### Q18. What if payment fails?
+**Answer:** Payment is out of scope here. In a fuller design, fee calculation and payment should be separate. Model payment status, make payment calls idempotent, define whether the spot is released before or after successful payment, and provide an attendant/manual recovery path.
+
+### Q19. How is the fee calculated?
+**Answer:** The rate is selected by VehicleType. Duration is rounded up to the next started hour, with a minimum of one hour. For example, 61 minutes is billed as two hours. Rates are stored in paise as long values.
+
+### Q20. Why use long paise instead of double?
+**Answer:** Binary floating-point can represent some decimal fractions imprecisely. Integer minor units or BigDecimal are safer for money. The example uses long paise; production billing must also define taxes, discounts, and rounding.
+
+### Q21. How would you add weekend or night pricing?
+**Answer:** Add another ParkingFeeStrategy implementation and inject/select it based on the lot's pricing configuration. ParkingLot should not contain a growing chain of pricing-specific conditions.
+
+### Q22. Why store the spot reference in Ticket?
+**Answer:** It lets exit identify the exact spot associated with the parking session without scanning all spots. In a database-backed system, store stable spot and lot IDs rather than relying on an in-memory object reference.
+
+### Q23. What if the application crashes after claiming the spot but before returning the ticket?
+**Answer:** In-memory state is not crash-safe. In production, create the spot claim and ticket in one database transaction. Both should commit or roll back together. On restart, reconstruct availability from persisted active tickets/spot status.
+
+### Q24. How would you design the database tables?
+**Answer:** Start with parking_lot, parking_floor, parking_spot, vehicle, parking_ticket, and optionally payment. Add foreign keys and indexes. Enforce unique spot IDs, unique ticket IDs, one active ticket per spot, and one active ticket per vehicle using suitable constraints or transactional updates.
+
+### Q25. How would you support reservations?
+**Answer:** Add a Reservation entity with a spot, vehicle/request details, expiry time, and status. A reservation temporarily claims capacity. Define how expiry races with vehicle arrival and make reservation-to-ticket conversion atomic. Reservations are not implemented here.
+
+### Q26. How would you add EV charging or accessible spots?
+**Answer:** Add capabilities/attributes to spots and requirements to vehicles or parking requests. Use a strategy to select eligible spots. Add charger state and charging sessions if charging usage must be billed. Avoid subclasses unless the spot type has genuinely different behavior.
+
+### Q27. How would you support multiple parking lots?
+**Answer:** Give each lot a stable lot ID and make floors/spots belong to that lot. Route an entry request to the selected lot, then allocate only within that lot. Do not use a global singleton to represent every lot.
+
+### Q28. How would you optimize allocation for a huge parking lot?
+**Answer:** Maintain available spots in ordered sets or queues grouped by spot size and floor. This reduces repeated full scans. The data structure is an optimization only: a final atomic claim is still required, and stale candidates must be safely discarded.
+
+### Q29. How would you test concurrent entry?
+**Answer:** Create one free spot and start two threads behind a CountDownLatch so they race together. Assert that exactly one gets a ticket and the other receives a full-lot/conflict result. Repeat the test many times. Also test different spots to ensure independent claims can proceed concurrently.
+
+### Q30. What is the difference between row-level locking and CAS?
+**Answer:** CAS atomically changes an in-memory reference in one process. A database row lock coordinates transactions through the database and can protect shared data across application servers. They solve related race conditions at different scopes.
+
+### Q31. Can Redis locking alone guarantee correct spot allocation?
+**Answer:** A correctly designed distributed lock can coordinate clients, but lease expiry, network partitions, and stale lock holders need consideration. Keep the database as the authoritative state and enforce the spot claim with a transaction/conditional update or constraint. Redis can help, but should not be the only correctness guard.
+
+### Q32. Why is the current freeSpots count not a reservation guarantee?
+**Answer:** It is a snapshot. Another gate can claim a spot immediately after the count is returned. Availability is useful for display, but allocation must independently attempt an atomic claim.
+
+### Q33. What would you change for physical nearest-spot selection?
+**Answer:** Store coordinates or a distance from each gate to each spot, or model a route graph if walking paths matter. The strategy should compare actual distance. Floor difference is only a simplified proxy.
+
+### Q34. Why is a separate ParkingFloor class optional here?
+**Answer:** The current requirement only needs a floor number to choose the nearest spot. If floors gain their own behavior—availability boards, closures, access rules, or maintenance—ParkingFloor should own and manage its spots.
+
+### Q35. What are the limitations of this in-memory implementation?
+**Answer:** It does not survive process restart, does not coordinate multiple JVMs, does not implement real payment, reservation, or lost-ticket flows, and uses a linear spot scan. It is a focused interview implementation, not a complete production parking platform.
+
+## 9. Interview checklist
+
+- [ ] Explain how requirements lead to classes and enums.
+- [ ] Explain why SpotSize and VehicleType are different.
+- [ ] Explain fit rules for bikes, cars, and trucks.
+- [ ] Explain smallest-fit and nearest-floor priorities.
+- [ ] Explain why spot allocation needs an atomic claim.
+- [ ] Explain why volatile alone is not enough.
+- [ ] Explain why local CAS/locks cannot coordinate multiple servers.
+- [ ] Explain duplicate vehicle entry and duplicate ticket exit prevention.
+- [ ] Explain started-hour billing and integer money.
+- [ ] Explain domain exceptions and HTTP response mapping.
+- [ ] Explain what must be persisted transactionally in production.
+- [ ] Explain how to test the last-spot race.
+
+## 10. A practical 30-minute interview plan
+
+| Time | Focus |
 |---|---|
-| `park(vehicle, entryGateId)` | Allocate a spot and create a ticket |
-| `unpark(ticketId, exitGateId)` | Validate the session, calculate fee, and close it |
-| `getAvailability(floorId, vehicleType)` | Return available capacity |
-| `getTicket(ticketId)` | Retrieve an active or historical ticket |
-| `reserveSpot(request)` | Optional reservation flow |
-| `calculateFee(ticketId, exitTime)` | Calculate the amount without completing exit |
+| 0–5 minutes | Clarify floors, spot sizes, vehicle types, gates, pricing, and exclusions |
+| 5–10 minutes | Identify entities, enums, responsibilities, and relationships |
+| 10–18 minutes | Implement compatibility, spot strategy, ticket, and fee strategy |
+| 18–24 minutes | Implement park/exit and explain concurrent gate handling |
+| 24–30 minutes | Discuss multi-server persistence, failure cases, complexity, and tests |
 
-These are design-level method ideas, not additional APIs implemented in Main.java.
-
----
-
-## 13. Additional interview questions and model answers
-
-The earlier questions cover the core design. The following questions help you handle deeper follow-ups. Try answering each one aloud before reading the suggested answer.
-
-### Q14. What happens if two entry gates try to allocate the last available spot simultaneously?
-
-**Answer:** The spot claim must be atomic. In the current in-memory example, `synchronized park()` serializes calls made through the same ParkingLot object in one JVM. In a multi-server deployment, that Java monitor is not shared. Use a database transaction with a row lock or conditional update, or another shared atomic reservation mechanism. Only the request that successfully claims the spot should receive a ticket.
-
-### Q15. Is `synchronized` sufficient when the application runs on multiple servers?
-
-**Answer:** No. Each server has its own JVM and its own object monitor. Server A can synchronize on its ParkingLot object while Server B synchronizes on a different object. Both may believe a spot is free. Shared state must be protected using a database transaction/constraint, distributed coordination, or a dedicated atomic allocation service.
-
-### Q16. How would you model spot size and vehicle size?
-
-**Answer:** Introduce ordered size concepts such as MOTORCYCLE, COMPACT, and LARGE. A compatibility rule answers whether a spot can fit a vehicle. Do not assume that enum equality is sufficient once a large spot may fit smaller vehicles. Also define allocation preference so smaller vehicles do not unnecessarily consume scarce large spots.
-
-### Q17. Can one vehicle occupy more than one spot?
-
-**Answer:** Usually one vehicle should have one active parking session, but oversized vehicles or special cases may require multiple adjacent spots. If supported, model a ticket/session as referencing a collection of spots and claim/release all of them atomically. Do not partially allocate two spots if the complete allocation cannot be made.
-
-### Q18. How would you prevent a large vehicle from taking a spot needed by a smaller vehicle?
-
-**Answer:** Define an allocation policy, not just a compatibility check. For example, prefer the smallest compatible spot first, preserving larger spots for vehicles that need them. This policy can be encapsulated in a SpotAllocationStrategy.
-
-### Q19. What if the fee calculation succeeds but payment fails?
-
-**Answer:** Fee calculation and payment are different responsibilities. Model a payment attempt with states such as PENDING, SUCCESS, and FAILED. Define whether the vehicle may exit before payment, whether an attendant can override, and how retries work. Make payment requests idempotent so retrying does not charge the customer twice. Do not mark a payment successful merely because a fee was calculated.
-
-### Q20. What if the application crashes after occupying a spot but before returning the ticket?
-
-**Answer:** In-memory state is not sufficient for a production system. Persist the spot claim and ticket creation in one database transaction so both commit or neither commits. Add a unique ticket ID and constraints that prevent multiple active sessions from claiming the same spot. A recovery process can reconcile persisted active sessions after restart.
-
-### Q21. What if a customer sends the exit request twice?
-
-**Answer:** Make exit idempotent. The first successful request closes the active ticket. A later request should return the already-closed result or a clear invalid/already-closed response without freeing the spot again or charging again. In a distributed API, use a ticket status transition guarded by a conditional update and, where needed, an idempotency key.
-
-### Q22. How would you design the database tables?
-
-**Answer:** A reasonable starting point is:
-- `parking_lot(id, name)`
-- `parking_floor(id, lot_id, floor_number)`
-- `parking_spot(id, floor_id, spot_code, spot_size, status)`
-- `vehicle(id, registration_number, vehicle_type)`
-- `parking_ticket(id, vehicle_id, spot_id, entry_time, exit_time, status)`
-- `payment(id, ticket_id, amount, status, provider_reference)`
-
-Add appropriate foreign keys and indexes. Enforce one active ticket per spot and, if required, one active ticket per vehicle using database constraints or transactionally maintained state. The exact schema depends on the database and how active status is represented.
-
-### Q23. How would you make ticket IDs unique across multiple servers?
-
-**Answer:** A process-local integer is not safe across servers or restarts. Use a database-generated identity, UUID/ULID, or a distributed ID-generation scheme. The ID must be unique across the deployment, not merely inside one ParkingLot object.
-
-### Q24. How would you support multiple parking lots in different locations?
-
-**Answer:** Introduce ParkingLot as a first-class entity identified by lotId. Each lot owns its floors and spots. Requests must identify the lot, and allocation should happen only within that lot. Avoid a global Singleton that stores all parking state.
-
-### Q25. How would you show live availability on a display board?
-
-**Answer:** Maintain availability by lot, floor, and vehicle category. Update it when a spot is successfully claimed or released. For a simple system, query the database. For high traffic, publish occupancy events and maintain a cache/read model. Treat the display as eventually consistent; the actual spot claim must still be validated atomically.
-
-### Q26. How would you add EV charging spots?
-
-**Answer:** Model charging capability as a spot attribute or capability, and include vehicle charging requirements in compatibility. Add charger status and charging-session concepts if billing depends on energy usage. Avoid making every spot a special subclass if a few composable attributes are enough.
-
-### Q27. How would you test the design?
-
-**Answer:** Cover normal and boundary cases:
-1. A compatible vehicle receives a free spot and ticket.
-2. An incompatible vehicle cannot take that spot.
-3. A full category rejects another vehicle.
-4. A vehicle cannot be parked twice.
-5. A valid ticket releases the correct spot.
-6. An invalid or reused ticket does not release a spot.
-7. A freed spot can be reused.
-8. Fee calculation handles zero duration, partial hours, exact hours, and invalid exit times.
-9. Concurrent attempts for the last spot result in only one successful allocation.
-10. Fee or payment failure does not leave the system in an inconsistent state.
-
-### Q28. What are the likely bottlenecks as the parking lot grows?
-
-**Answer:** The linear scan in `findAvailableSpot()` is O(S), where S is the number of spots. Maintain an ordered collection of available spots by category/size/floor to reduce lookup cost. In a multi-server system, ensure the collection is only an optimization; the final claim must be validated against shared authoritative state. Availability counters and display boards can be cached, but should not decide the final allocation.
-
-### Q29. Should the parking fee be calculated inside ParkingTicket?
-
-**Answer:** No. A ticket records a parking session; it should not own pricing policy. The fee strategy calculates the amount from ticket details and exit time. This separation allows pricing changes without changing the ticket model.
-
-### Q30. Why use composition instead of creating separate classes such as BikeSpot and CarSpot?
-
-**Answer:** If spots differ only by supported size/type, one ParkingSpot class with attributes and a compatibility rule avoids duplicated code. Separate subclasses make sense only when a spot category has genuinely different behavior or data, such as a charging spot with charger operations.
-
----
-
-## 14. Common interviewer evaluation checklist
-
-Before saying the design is complete, verify that you can explain:
-
-- [ ] Functional requirements and explicit assumptions.
-- [ ] Core entities, responsibilities, and relationships.
-- [ ] Entry and exit flows.
-- [ ] Spot compatibility and allocation policy.
-- [ ] Ticket lifecycle and duplicate-use prevention.
-- [ ] Pricing strategy and money representation.
-- [ ] Full-lot and invalid-ticket behavior.
-- [ ] Same-JVM concurrency versus multi-server concurrency.
-- [ ] Database transaction and uniqueness constraints.
-- [ ] Extension points: floors, gates, reservations, EV charging, and payments.
-- [ ] Complexity of allocation and ways to optimize it.
-- [ ] Unit tests and concurrency tests.
-
-## 15. A good 30-minute interview approach
-
-| Time | What to do |
-|---|---|
-| 0–5 min | Clarify requirements, assumptions, and scope |
-| 5–10 min | Identify entities, responsibilities, and relationships |
-| 10–20 min | Implement core park/unpark flow and fee strategy |
-| 20–25 min | Discuss concurrency, persistence, and failure cases |
-| 25–30 min | Discuss extensibility, trade-offs, complexity, and tests |
-
-**Interview tip:** Do not add every possible class at the beginning. Start with the smallest correct design, explain why it meets the agreed requirements, and introduce abstractions such as ParkingFloor, SpotAllocationStrategy, Payment, and Gate only when a requirement calls for them.
+**Interview advice:** Start with the agreed scope. Do not add payment, reservation, valet, or every possible design pattern when the interviewer has excluded them. Explain the atomicity boundary clearly: in-memory CAS is suitable for competing threads in one JVM; a shared database transaction is needed when multiple application servers own the same parking state.
