@@ -342,3 +342,54 @@ Try answering each question aloud before reading the suggested answer.
 | 24–30 minutes | Discuss multi-server persistence, failure cases, complexity, and tests |
 
 **Interview advice:** Start with the agreed scope. Do not add payment, reservation, valet, or every possible design pattern when the interviewer has excluded them. Explain the atomicity boundary clearly: in-memory CAS is suitable for competing threads in one JVM; a shared database transaction is needed when multiple application servers own the same parking state.
+
+
+## 11. Company-style concurrency interview drills
+
+The most important follow-ups in a multi-gate parking lot are not just about choosing a data structure. Interviewers want to know exactly where the atomicity boundary is and what protects the system when requests arrive together.
+
+| Interview scenario | What can go wrong? | This design / production answer | Why not the alternative? |
+|---|---|---|---|
+| Two cars at two entry gates want the same spot | Both read FREE and both attempt to park | In one JVM, `ParkingSpot.tryPark()` uses `compareAndSet(null, vehicle)`. Exactly one caller changes the spot state; the loser chooses again. | A `volatile` flag gives visibility, not atomic check-then-set. A single lock around the whole lot works but serializes unrelated spot allocations. |
+| One entry gate and many spots; an exit happens at the same time | An exit frees a spot while entry is selecting a candidate | Entry still makes the final decision through the spot's CAS. Exit releases the exact occupied spot with a conditional CAS. | “Only one entry gate, so no locking” is incorrect: exit requests and other threads can still overlap. |
+| Same vehicle arrives at two gates | Two tickets could be created for one plate | `activeTicketByPlate.putIfAbsent()` reserves the normalized plate before spot allocation. | Checking the map and then inserting separately is a race. |
+| Same ticket reaches two exit gates | Both requests could charge and free the same session | Conditional `openTickets.remove(ticketId, ticket)` allows only one exit request to close the ticket. | A separate `containsKey()` check followed by `remove()` is not atomic. |
+| Gates run on several application servers | Each JVM has its own AtomicReference and can claim its local copy | Use a shared database transaction and conditional update for the authoritative spot row. Create the ticket in the same transaction. | A Java lock or CAS protects only one process. Redis can coordinate, but should not replace the database's authoritative constraint/update. |
+| A read replica is behind the primary | A server sees a spot as free even though it was just claimed | Use the primary (or another strongly consistent authority) for the final reservation; treat replica availability as display-only. | A stale read must never be the final proof that a spot is available. |
+| The interviewer asks for pessimistic locking | They want one transaction to serialize claims to a row | Use `SELECT ... FOR UPDATE`, validate the spot is free, update it, create the ticket, and commit. | This is correct but makes contenders wait. CAS/conditional update can offer more concurrency depending on the workload and database. |
+| The interviewer asks for optimistic locking | They want conflicts detected at write time | Add a version column and update with `WHERE spot_id = ? AND version = ?`; treat zero updated rows as a conflict and re-read/revalidate if retrying. | A version check is not the same as a lock held throughout business processing. |
+
+### Example: database-backed spot claim across servers
+
+For a multi-server deployment, the final decision should be made by the shared database. A conditional update is one simple option:
+
+```sql
+UPDATE parking_spot
+SET occupied_by = :plate,
+    status = 'OCCUPIED'
+WHERE spot_id = :spotId
+  AND status = 'FREE';
+```
+
+- **One row updated:** this transaction claimed the spot.
+- **Zero rows updated:** another request already claimed it, or it was not free.
+- Insert the active ticket in the same transaction. If ticket creation fails, roll back the spot claim too.
+- Add database constraints for invariants such as one active ticket per spot and one active ticket per vehicle. The exact constraint design depends on the database.
+
+### Be precise when explaining “atomic”
+
+There are three different scopes:
+
+1. **One Java object / one JVM:** `AtomicReference.compareAndSet()` or a Java lock coordinates threads in that process.
+2. **One shared relational database:** a transaction, row lock, conditional update, and constraints coordinate application servers that use that database.
+3. **Multiple independent writable primaries:** if the same logical spot can be written independently on more than one primary, local row locks do not coordinate those primaries. Route each spot to one authoritative shard/primary, or introduce a distributed consistency/conflict-resolution design.
+
+Do not say that “two primary databases always mean two shards.” Two primaries may be separate shards with disjoint data, or they may both accept writes to replicated copies of the same data. Those are different architectures.
+
+### Interviewer follow-up: why not use only a distributed Redis lock?
+
+A Redis lock can reduce contention or coordinate workers, but correctness must account for lock expiry, network delays, retries, and stale lock holders. Keep the database as the source of truth and make the spot claim conditional on its current state. If a lock is used, use a well-defined lease/ownership token and still enforce the database invariant.
+
+### A concise answer to memorize
+
+“For multiple gates in one JVM, I use a per-spot atomic compare-and-set so only one thread can move a spot from FREE to OCCUPIED. For multiple application servers, that in-memory CAS is insufficient because each process has its own copy. I move the final claim into a shared database transaction using a conditional update or row lock, and create the ticket in the same transaction. I also enforce one active ticket per spot and vehicle at the database level.”
