@@ -25,7 +25,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * Scope:
  *   - Multiple floors and entry/exit gates.
  *   - Bikes, cars, and trucks; small, medium, and large spots.
- *   - Smallest compatible spot first; nearest floor to the entry gate next.
+ *   - Allocation priority: smallest compatible size first, then nearest floor
+ *     to the entry gate among spots of that preferred size, then spot ID.
  *   - Multiple entry threads in ONE JVM.
  *   - Hourly pricing by vehicle type; every started hour is charged.
  *   - Invalid input, full lot, duplicate vehicle, and invalid/reused ticket errors.
