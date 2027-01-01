@@ -1,6 +1,6 @@
 # Parking Lot — Multi-Floor LLD (Interview-Oriented)
 
-A Java machine-coding / low-level-design example for a mall or airport parking lot. A vehicle enters through one of several gates, receives the smallest compatible spot (nearest floor first among equally sized spots), gets a ticket, and pays an hourly fee when exiting.
+A Java machine-coding / low-level-design example for a mall or airport parking lot. A vehicle enters through one of several gates, receives the smallest compatible spot (lowest floor first among equally sized spots), gets a ticket, and pays an hourly fee when exiting.
 
 This design focuses on the topics interviewers commonly explore: object modelling, spot compatibility, allocation strategy, concurrent gates, ticket lifecycle, exception handling, and the boundary between in-process concurrency and distributed systems.
 
@@ -14,7 +14,7 @@ A good interview starts with questions, not classes. State assumptions before co
 | Which spot sizes? | SMALL, MEDIUM, LARGE. |
 | Which vehicle types? | BIKE, CAR, TRUCK. |
 | What fits where? | Bike: small/medium/large; car: medium/large; truck: large only. |
-| Which spot does a vehicle get? | Smallest compatible size first; nearest floor to the entry gate next; spot ID breaks ties. |
+| Which spot does a vehicle get? | Smallest compatible size first; lowest floor number next; spot ID breaks ties. |
 | Can multiple gates operate simultaneously? | Yes. Multiple threads may call park/exit at the same time in one JVM. |
 | How is parking charged? | Hourly rate depends on vehicle type; every started hour is charged, minimum one hour. |
 | What if the lot is full or a ticket is invalid? | Throw a clear domain exception carrying an HTTP status. |
@@ -26,7 +26,7 @@ A good interview starts with questions, not classes. State assumptions before co
 “Smallest that fits, nearest first” is implemented as:
 
 1. Prefer the smallest compatible spot size.
-2. Among spots of that size, choose the floor closest to the entry gate's floor.
+2. Among spots of that size, choose the floor on the lowest floor's floor.
 3. If still tied, choose the spot with the lexicographically smaller ID.
 4. If no spot of the preferred size is free, try the next compatible size.
 
@@ -67,7 +67,7 @@ This is an explicit policy choice. If the interviewer means “nearest spot rega
 | ParkingConflictException | Duplicate active vehicle (409). |
 | ParkingLotFullException | No compatible spot available (409). |
 | SpotStrategy | Contract for selecting a spot. |
-| SmallestFitNearestStrategy | Smallest compatible size, then nearest floor. |
+| SmallestFitNearestStrategy | Smallest compatible size, then lowest floor. |
 | ParkingFeeStrategy | Contract for fee calculation. |
 | HourlyParkingFeeStrategy | Charges each started hour at the vehicle's rate. |
 | ParkingLot | Coordinates allocation, active tickets, entry, exit, and availability. |
@@ -97,7 +97,7 @@ ParkingSpot
 
 A separate ParkingFloor class is not necessary for this compact version: each spot has a floor number and the lot searches across them. If floors gain their own behavior—availability boards, closures, access rules, or maintenance—introduce ParkingFloor to own its spots.
 
-EntryGate and ExitGate are also omitted as classes. The entry gate's floor is passed into park(...). In a larger application, gate objects/controllers can call the parking service without owning allocation rules.
+EntryGate and ExitGate are also omitted as classes. The floor number is passed into park(...). In a larger application, gate objects/controllers can call the parking service without owning allocation rules.
 
 ## 4. Important code decisions
 
@@ -113,7 +113,7 @@ The list represents preference, not just a yes/no set:
 The fit preference lets the strategy compare compatible sizes without hardcoding conditions for every vehicle type.
 
 ### Why use SpotStrategy?
-Spot selection is a policy that may change: smallest-fit-nearest, nearest entrance, EV charger first, or accessible spot first. Strategy makes it possible to replace the allocation algorithm without rewriting the park/unpark workflow.
+Spot selection is a policy that may change: smallest-fit-lowest-floor, nearest entrance, EV charger first, or accessible spot first. Strategy makes it possible to replace the allocation algorithm without rewriting the park/unpark workflow.
 
 ### Why use AtomicReference in ParkingSpot?
 A plain check-then-set is unsafe:
@@ -221,13 +221,13 @@ Try answering each question aloud before reading the suggested answer.
 **Answer:** In this version, a bike can use small, medium, or large; a car can use medium or large; a truck can use large only. Compatibility is declared in VehicleType and can be changed if the interviewer specifies different rules.
 
 ### Q4. A car can use medium or large. Which does it get?
-**Answer:** The strategy prefers the smallest compatible size, so medium is selected first. If all medium spots are occupied, it can use a large spot. Among spots of the selected size, it chooses the nearest floor to the entry gate.
+**Answer:** The strategy prefers the smallest compatible size, so medium is selected first. If all medium spots are occupied, it can use a large spot. Among spots of the selected size, it chooses the lowest floor number.
 
 ### Q5. What does nearest mean in this implementation?
-**Answer:** It means the smallest absolute difference between the spot's floor number and the entry gate's floor number. If the interviewer means physical walking distance, model actual gate-to-spot distance or a route graph instead of assuming floor difference is sufficient.
+**Answer:** It means the smallest absolute difference between the spot's floor number and the floor number. If the interviewer means physical walking distance, model actual gate-to-spot distance or a route graph instead of assuming floor difference is sufficient.
 
 ### Q6. Why extract SpotStrategy?
-**Answer:** Allocation rules change independently from the park/unpark workflow. Strategy makes it possible to replace smallest-fit-nearest with nearest-entrance, EV-first, or another policy without rewriting ParkingLot.
+**Answer:** Allocation rules change independently from the park/unpark workflow. Strategy makes it possible to replace smallest-fit-nearest with lowest-floor, EV-first, or another policy without rewriting ParkingLot.
 
 ### Q7. Two gates see the same spot as free. How do you prevent double allocation?
 **Answer:** A free check alone is not enough because both threads may observe the spot before either claims it. compareAndSet(null, vehicle) atomically changes the spot from free to occupied. Only one thread succeeds; the loser chooses another candidate.
@@ -321,7 +321,7 @@ Try answering each question aloud before reading the suggested answer.
 - [ ] Explain how requirements lead to classes and enums.
 - [ ] Explain why SpotSize and VehicleType are different.
 - [ ] Explain fit rules for bikes, cars, and trucks.
-- [ ] Explain smallest-fit and nearest-floor priorities.
+- [ ] Explain smallest-fit and lowest-floor priorities.
 - [ ] Explain why spot allocation needs an atomic claim.
 - [ ] Explain why volatile alone is not enough.
 - [ ] Explain why local CAS/locks cannot coordinate multiple servers.
