@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicReference;
  *   3. ParkingSpot: owns the atomic occupied/free state.
  *   4. Ticket: records one parking session.
  *   5. ParkingException hierarchy: clear domain failures and HTTP status.
- *   6. SpotStrategy / SmallestFitNearestStrategy: allocation policy.
+ *   6. SpotStrategy / SmallestFitLowestFloorStrategy: allocation policy.
  *   7. ParkingFeeStrategy / HourlyParkingFeeStrategy: pricing policy.
  *   8. ParkingLot: coordinates entry, exit, tickets, and spot allocation.
  *   9. Main: runnable example, including concurrent entry attempts.
