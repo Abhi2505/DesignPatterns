@@ -311,7 +311,6 @@ class ParkingLot {
     private final List<ParkingSpot> spots;
     private final SpotStrategy spotStrategy;
     private final Map<String, Ticket> openTickets = new ConcurrentHashMap<>();
-    private final Map<String, String> activeTicketByPlate = new ConcurrentHashMap<>();
 
     ParkingLot(List<ParkingSpot> spots, SpotStrategy spotStrategy) {
         if (spots == null || spots.isEmpty()) {
@@ -328,58 +327,51 @@ class ParkingLot {
     }
 
     /*
-     * We first reserve the plate in
-     * the active map to prevent the same vehicle being parked twice, even when
-     * two different entry gates receive that vehicle at nearly the same time.
+     * Simplified single-JVM version:
+     * - Search openTickets to reject a vehicle that already has an active ticket.
+     * - synchronized prevents two concurrent park() calls for the same plate
+     *   from both passing the duplicate check.
+     * - The spot list is still only a snapshot; tryPark() performs the atomic
+     *   FREE -> OCCUPIED claim.
      *
-     * The spot list is only a snapshot. tryPark() is the actual atomic claim.
-     * If another thread wins the race, loop and select another available spot.
+     * This serializes entry operations in this in-memory interview version.
+     * A production multi-server design should enforce active-plate uniqueness
+     * in the shared database within a transaction.
      */
-    Ticket park(Vehicle vehicle, long entryMinute) {
+    synchronized Ticket park(Vehicle vehicle, long entryMinute) {
         Objects.requireNonNull(vehicle, "Vehicle is required");
         if (entryMinute < 0) {
             throw new InvalidInputException("Entry time must be non-negative");
         }
 
         String plate = vehicle.getPlateNumber();
-        String reservationMarker = "PENDING-" + UUID.randomUUID();
-        String existing = activeTicketByPlate.putIfAbsent(plate, reservationMarker);
-        if (existing != null) {
-            throw new ParkingConflictException("Vehicle is already entering or parked: " + plate);
+        boolean alreadyParked = openTickets.values().stream()
+                .anyMatch(ticket -> ticket.getPlateNumber().equals(plate));
+        if (alreadyParked) {
+            throw new ParkingConflictException("Vehicle is already parked: " + plate);
         }
 
-        boolean ticketCreated = false;
-        try {
-            while (true) {
-                List<ParkingSpot> freeCompatibleSpots = new ArrayList<>();
-                for (ParkingSpot spot : spots) {
-                    if (spot.isFree() && spot.canFit(vehicle)) {
-                        freeCompatibleSpots.add(spot);
-                    }
+        while (true) {
+            List<ParkingSpot> freeCompatibleSpots = new ArrayList<>();
+            for (ParkingSpot spot : spots) {
+                if (spot.isFree() && spot.canFit(vehicle)) {
+                    freeCompatibleSpots.add(spot);
                 }
-
-                ParkingSpot selectedSpot = spotStrategy
-                        .pick(freeCompatibleSpots, vehicle.getType())
-                        .orElseThrow(() -> new ParkingLotFullException(vehicle.getType()));
-
-                // The CAS, not the earlier free check, decides who owns the spot.
-                if (!selectedSpot.tryPark(vehicle)) {
-                    continue; // another gate won this spot; recalculate candidates
-                }
-
-                Ticket ticket = new Ticket(
-                        UUID.randomUUID().toString(), vehicle, selectedSpot, entryMinute);
-
-                openTickets.put(ticket.getId(), ticket);
-                activeTicketByPlate.replace(plate, reservationMarker, ticket.getId());
-                ticketCreated = true;
-                return ticket;
             }
-        } finally {
-            // If no spot was claimed / ticket was not created, release the plate reservation.
-            if (!ticketCreated) {
-                activeTicketByPlate.remove(plate, reservationMarker);
+
+            ParkingSpot selectedSpot = spotStrategy
+                    .pick(freeCompatibleSpots, vehicle.getType())
+                    .orElseThrow(() -> new ParkingLotFullException(vehicle.getType()));
+
+            // The CAS, not the earlier free check, decides who owns the spot.
+            if (!selectedSpot.tryPark(vehicle)) {
+                continue; // another operation claimed this spot; recalculate candidates
             }
+
+            Ticket ticket = new Ticket(
+                    UUID.randomUUID().toString(), vehicle, selectedSpot, entryMinute);
+            openTickets.put(ticket.getId(), ticket);
+            return ticket;
         }
     }
 
@@ -411,7 +403,6 @@ class ParkingLot {
             throw new IllegalStateException("Ticket and spot occupancy do not match: " + ticketId);
         }
 
-        activeTicketByPlate.remove(ticket.getPlateNumber(), ticketId);
         return feePaise;
     }
 
