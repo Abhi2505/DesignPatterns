@@ -23,16 +23,16 @@ A good interview starts with questions, not classes. State assumptions before co
 
 ### Exact allocation interpretation
 
-“Smallest that fits, nearest first” is implemented as:
+“Smallest that fits, then lowest floor” is implemented as:
 
 1. Prefer the smallest compatible spot size.
-2. Among spots of that size, choose the floor on the lowest floor's floor.
+2. Among spots of that size, choose the lowest floor number.
 3. If still tied, choose the spot with the lexicographically smaller ID.
 4. If no spot of the preferred size is free, try the next compatible size.
 
 For example, a car prefers a MEDIUM spot over a LARGE spot, even if the large spot is on a closer floor. If all medium spots are occupied, it can use a large spot.
 
-This is an explicit policy choice. If the interviewer means “nearest spot regardless of size,” change the comparator order and explain the trade-off.
+This is an explicit, simple policy choice. It does not depend on which entry gate the vehicle uses.
 
 ## 2. Core use cases
 
@@ -67,7 +67,7 @@ This is an explicit policy choice. If the interviewer means “nearest spot rega
 | ParkingConflictException | Duplicate active vehicle (409). |
 | ParkingLotFullException | No compatible spot available (409). |
 | SpotStrategy | Contract for selecting a spot. |
-| SmallestFitNearestStrategy | Smallest compatible size, then lowest floor. |
+| SmallestFitLowestFloorStrategy | Smallest compatible size, then lowest floor. |
 | ParkingFeeStrategy | Contract for fee calculation. |
 | HourlyParkingFeeStrategy | Charges each started hour at the vehicle's rate. |
 | ParkingLot | Coordinates allocation, active tickets, entry, exit, and availability. |
@@ -223,11 +223,11 @@ Try answering each question aloud before reading the suggested answer.
 ### Q4. A car can use medium or large. Which does it get?
 **Answer:** The strategy prefers the smallest compatible size, so medium is selected first. If all medium spots are occupied, it can use a large spot. Among spots of the selected size, it chooses the lowest floor number.
 
-### Q5. What does nearest mean in this implementation?
-**Answer:** It means the smallest absolute difference between the spot's floor number and the floor number. If the interviewer means physical walking distance, model actual gate-to-spot distance or a route graph instead of assuming floor difference is sufficient.
+### Q5. Why does this strategy not need the entry gate or entry floor?
+**Answer:** Our agreed rule is to choose the smallest compatible spot, then the lowest floor number, then the lowest spot ID. Since the rule does not depend on the vehicle's entry point, the strategy does not need gate information.
 
 ### Q6. Why extract SpotStrategy?
-**Answer:** Allocation rules change independently from the park/unpark workflow. Strategy makes it possible to replace smallest-fit-nearest with lowest-floor, EV-first, or another policy without rewriting ParkingLot.
+**Answer:** Allocation rules change independently from the park/unpark workflow. Strategy makes it possible to replace smallest-fit-lowest-floor with another policy, EV-first, or another policy without rewriting ParkingLot.
 
 ### Q7. Two gates see the same spot as free. How do you prevent double allocation?
 **Answer:** A free check alone is not enough because both threads may observe the spot before either claims it. compareAndSet(null, vehicle) atomically changes the spot from free to occupied. Only one thread succeeds; the loser chooses another candidate.
@@ -311,7 +311,7 @@ Try answering each question aloud before reading the suggested answer.
 **Answer:** Store coordinates or a distance from each gate to each spot, or model a route graph if walking paths matter. The strategy should compare actual distance. Floor difference is only a simplified proxy.
 
 ### Q34. Why is a separate ParkingFloor class optional here?
-**Answer:** The current requirement only needs a floor number to choose the nearest spot. If floors gain their own behavior—availability boards, closures, access rules, or maintenance—ParkingFloor should own and manage its spots.
+**Answer:** The current requirement only needs each spot's floor number to choose the lowest floor. If floors gain their own behavior—availability boards, closures, access rules, or maintenance—ParkingFloor should own and manage its spots.
 
 ### Q35. What are the limitations of this in-memory implementation?
 **Answer:** It does not survive process restart, does not coordinate multiple JVMs, does not implement real payment, reservation, or lost-ticket flows, and uses a linear spot scan. It is a focused interview implementation, not a complete production parking platform.
