@@ -37,19 +37,18 @@ This is an explicit, simple policy choice. It does not depend on which entry gat
 ## 2. Core use cases
 
 ### Vehicle entry
-1. Validate vehicle and entry-floor input.
-2. Reserve the vehicle plate in the active-vehicle map so the same vehicle cannot enter through two gates concurrently.
+1. Validate the vehicle and check whether an active ticket already exists for its plate.
+2. Search the active tickets for a matching normalized vehicle number; reject duplicates.
 3. Collect currently free spots that fit the vehicle.
 4. Ask SpotStrategy to choose the best candidate.
 5. Atomically claim the chosen spot using compare-and-set (CAS).
-6. If another gate wins that spot first, recalculate and try another candidate.
-7. Create and return a ticket.
+6. Create and return a ticket and store it in openTickets.
 
 ### Vehicle exit
 1. Find the active ticket.
 2. Calculate the fee using the pricing strategy.
 3. Atomically remove the ticket from active tickets. Only one concurrent exit request can win.
-4. Free the exact spot associated with the ticket and remove the vehicle's active-session record.
+4. Free the exact spot associated with the ticket.
 5. Reject a second use of the same ticket.
 
 ## 3. Class responsibilities
@@ -80,8 +79,7 @@ ParkingLot
   ├── has many ParkingSpot
   ├── uses SpotStrategy
   ├── uses ParkingFeeStrategy (on exit)
-  ├── tracks active Ticket records
-  └── tracks active vehicle plates
+  └── tracks active Ticket records (also used to check duplicate vehicle plates)
 
 VehicleType
   ├── knows compatible SpotSize values
@@ -130,8 +128,8 @@ Instead, compareAndSet(null, vehicle) performs the check and state transition at
 
 Important: isFree() is only used to build a candidate list. It is not the final ownership decision. tryPark() is the final atomic claim.
 
-### Why reserve the plate with putIfAbsent?
-Two gates could receive the same vehicle at nearly the same time. putIfAbsent ensures only one request creates an active entry attempt for that plate. The temporary reservation is replaced with the ticket ID after successful allocation and removed if allocation fails.
+### Why use only openTickets for active parking records?
+The simplified version keeps one map keyed by ticket ID. To check for a duplicate vehicle, park() searches the active ticket values for the same plate. This avoids maintaining a second map with duplicate information. Because the duplicate check and ticket creation must not race inside this single-JVM example, park() is synchronized. This is simpler but serializes entry operations. A production multi-server system should enforce one active ticket per vehicle in the shared database.
 
 ### Why use ConcurrentHashMap for active tickets?
 Ticket lookups and removals can happen from multiple exit gates. Conditional removal is atomic, so only one concurrent exit can close a given active ticket.
@@ -154,14 +152,12 @@ A parking system can manage multiple physical lots. A global singleton makes tes
 |---|---|---|---|
 | Two entry gates want the same spot | Both observe it as free | AtomicReference.compareAndSet lets only one claim it | CAS protects only this JVM |
 | Entry and exit overlap | A spot is being freed while another request allocates | tryPark and tryFree perform atomic state transitions | Availability counts are snapshots |
-| Same vehicle reaches two entry gates | Two active tickets for one plate | ConcurrentHashMap.putIfAbsent reserves the plate | Shared only within this process |
+| Duplicate requests for the same vehicle | Two active tickets for one plate | Synchronized park() checks openTickets before creating a ticket | This serializes entry calls in this single-JVM example |
 | Same ticket reaches two exit gates | Two exits free/charge the same session | Conditional ticket removal lets only one request close it | Payment needs its own idempotency |
 | Multiple application servers share one lot | Each server has its own in-memory CAS state | Move the final claim to shared authoritative storage | A local Java lock/CAS cannot coordinate servers |
 
-### Why not synchronize the whole park method?
-A synchronized park() method is a valid simple solution inside one JVM. However, it serializes all parking attempts through that ParkingLot object, even when they target different spots.
-
-Per-spot CAS allows unrelated spots to be claimed concurrently. This is a trade-off, not a claim that synchronized is always wrong. For a small machine-coding exercise, synchronized can be easier to reason about. Explain both and choose based on the requirement.
+### Why is park() synchronized in this simplified version?
+We use only openTickets, so duplicate-vehicle detection requires checking ticket values before inserting a new ticket. Synchronizing park() makes that check-and-create sequence safe against concurrent park calls in this one JVM. The trade-off is that entry calls are serialized, even when they target different spots. A more scalable design can use a second plate-to-ticket index, or enforce uniqueness in a shared database in production.
 
 ### What if there are multiple servers?
 The current code is an in-memory, single-process implementation. If Server A and Server B each have their own copy of ParkingSpot, each process can successfully CAS its own copy. That can allocate the same logical spot twice.
@@ -244,8 +240,8 @@ Try answering each question aloud before reading the suggested answer.
 ### Q11. What happens if the selected spot is claimed before this thread reaches tryPark()?
 **Answer:** tryPark() returns false because CAS expected a null reference but found an occupied spot. The request recalculates the free candidate list and tries again. The earlier isFree() result is only a snapshot.
 
-### Q12. What if a vehicle reaches two entry gates simultaneously?
-**Answer:** Reserve the normalized plate number with putIfAbsent before allocating a spot. Only one request can create an active entry attempt for that plate. The temporary reservation is replaced with the ticket ID after success and removed if parking fails.
+### Q12. Why is park() synchronized in this simplified version?
+**Answer:** Because we use only openTickets, the code checks existing ticket values for the same plate before inserting a new ticket. Synchronizing park() prevents two concurrent entry requests from both passing that check in this single JVM. This is simple but serializes entry operations.
 
 ### Q13. What if the lot is full?
 **Answer:** Throw ParkingLotFullException. The example maps it to HTTP 409 Conflict because the requested allocation cannot be completed in the current lot state. The API layer can translate the exception into a consistent error response.
@@ -352,7 +348,7 @@ The most important follow-ups in a multi-gate parking lot are not just about cho
 |---|---|---|---|
 | Two cars at two entry gates want the same spot | Both read FREE and both attempt to park | In one JVM, `ParkingSpot.tryPark()` uses `compareAndSet(null, vehicle)`. Exactly one caller changes the spot state; the loser chooses again. | A `volatile` flag gives visibility, not atomic check-then-set. A single lock around the whole lot works but serializes unrelated spot allocations. |
 | One entry gate and many spots; an exit happens at the same time | An exit frees a spot while entry is selecting a candidate | Entry still makes the final decision through the spot's CAS. Exit releases the exact occupied spot with a conditional CAS. | “Only one entry gate, so no locking” is incorrect: exit requests and other threads can still overlap. |
-| Same vehicle arrives at two gates | Two tickets could be created for one plate | `activeTicketByPlate.putIfAbsent()` reserves the normalized plate before spot allocation. | Checking the map and then inserting separately is a race. |
+| Duplicate requests for the same vehicle | Two tickets could be created for one plate | Synchronized `park()` checks `openTickets` before creating a ticket. | A check followed by insert is a race unless protected; this version serializes entry calls. |
 | Same ticket reaches two exit gates | Both requests could charge and free the same session | Conditional `openTickets.remove(ticketId, ticket)` allows only one exit request to close the ticket. | A separate `containsKey()` check followed by `remove()` is not atomic. |
 | Gates run on several application servers | Each JVM has its own AtomicReference and can claim its local copy | Use a shared database transaction and conditional update for the authoritative spot row. Create the ticket in the same transaction. | A Java lock or CAS protects only one process. Redis can coordinate, but should not replace the database's authoritative constraint/update. |
 | A read replica is behind the primary | A server sees a spot as free even though it was just claimed | Use the primary (or another strongly consistent authority) for the final reservation; treat replica availability as display-only. | A stale read must never be the final proof that a spot is available. |
@@ -392,4 +388,4 @@ A Redis lock can reduce contention or coordinate workers, but correctness must a
 
 ### A concise answer to memorize
 
-“For multiple gates in one JVM, I use a per-spot atomic compare-and-set so only one thread can move a spot from FREE to OCCUPIED. For multiple application servers, that in-memory CAS is insufficient because each process has its own copy. I move the final claim into a shared database transaction using a conditional update or row lock, and create the ticket in the same transaction. I also enforce one active ticket per spot and vehicle at the database level.”
+“In this simplified single-JVM version, I keep active tickets in one map and synchronize park() so duplicate vehicle checks and ticket creation cannot race. Each spot also uses compare-and-set for its FREE-to-OCCUPIED transition. For multiple application servers, these in-memory mechanisms are insufficient; I move the final claim and active-ticket uniqueness checks into a shared database transaction, with suitable database constraints.”
