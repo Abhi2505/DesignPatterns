@@ -25,8 +25,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * Scope:
  *   - Multiple floors and entry/exit gates.
  *   - Bikes, cars, and trucks; small, medium, and large spots.
- *   - Allocation priority: smallest compatible size first, then nearest floor
- *     to the entry gate among spots of that preferred size, then spot ID.
+ *   - Allocation priority: smallest compatible size first, then lowest floor
+ *     number among spots of that preferred size, then spot ID.
  *   - Multiple entry threads in ONE JVM.
  *   - Hourly pricing by vehicle type; every started hour is charged.
  *   - Invalid input, full lot, duplicate vehicle, and invalid/reused ticket errors.
@@ -245,37 +245,33 @@ class ParkingLotFullException extends ParkingException {
 
 /*
  * Strategy pattern: ParkingLot does not know the allocation algorithm.
- * entryFloor represents the floor of the gate handling this vehicle.
  */
 interface SpotStrategy {
     Optional<ParkingSpot> pick(
             List<ParkingSpot> freeCompatibleSpots,
-            VehicleType vehicleType,
-            int entryFloor);
+            VehicleType vehicleType);
 }
 
 /*
  * Policy:
  *   1. Prefer the smallest spot size that can fit the vehicle.
- *   2. Among spots of that preferred size, choose the nearest floor.
+ *   2. Among spots of that preferred size, choose the lowest floor number.
  *   3. Break ties by spot ID for deterministic behavior.
  *
  * Example: a car prefers MEDIUM over LARGE even if a LARGE spot is closer.
  * If no MEDIUM spot is free, it can use a LARGE spot.
  */
-class SmallestFitNearestStrategy implements SpotStrategy {
+class SmallestFitLowestFloorStrategy implements SpotStrategy {
     @Override
     public Optional<ParkingSpot> pick(
             List<ParkingSpot> freeCompatibleSpots,
-            VehicleType vehicleType,
-            int entryFloor) {
+            VehicleType vehicleType) {
 
         return freeCompatibleSpots.stream()
                 .min(Comparator
                         .comparingInt((ParkingSpot spot) ->
                                 vehicleType.fitPreference(spot.getSize()))
-                        .thenComparingInt(spot ->
-                                Math.abs(spot.getFloorNumber() - entryFloor))
+                        .thenComparingInt(ParkingSpot::getFloorNumber)
                         .thenComparing(ParkingSpot::getId));
     }
 }
@@ -332,17 +328,17 @@ class ParkingLot {
     }
 
     /*
-     * entryFloor is supplied by the entry gate. We first reserve the plate in
+     * We first reserve the plate in
      * the active map to prevent the same vehicle being parked twice, even when
      * two different entry gates receive that vehicle at nearly the same time.
      *
      * The spot list is only a snapshot. tryPark() is the actual atomic claim.
      * If another thread wins the race, loop and select another available spot.
      */
-    Ticket park(Vehicle vehicle, int entryFloor, long entryMinute) {
+    Ticket park(Vehicle vehicle, long entryMinute) {
         Objects.requireNonNull(vehicle, "Vehicle is required");
-        if (entryFloor < 0 || entryMinute < 0) {
-            throw new InvalidInputException("Entry floor and time must be non-negative");
+        if (entryMinute < 0) {
+            throw new InvalidInputException("Entry time must be non-negative");
         }
 
         String plate = vehicle.getPlateNumber();
@@ -363,7 +359,7 @@ class ParkingLot {
                 }
 
                 ParkingSpot selectedSpot = spotStrategy
-                        .pick(freeCompatibleSpots, vehicle.getType(), entryFloor)
+                        .pick(freeCompatibleSpots, vehicle.getType())
                         .orElseThrow(() -> new ParkingLotFullException(vehicle.getType()));
 
                 // The CAS, not the earlier free check, decides who owns the spot.
@@ -441,13 +437,13 @@ public class Main {
                         new ParkingSpot("F1-M1", 1, SpotSize.MEDIUM),
                         new ParkingSpot("F1-L1", 1, SpotSize.LARGE),
                         new ParkingSpot("F2-L1", 2, SpotSize.LARGE)),
-                new SmallestFitNearestStrategy());
+                new SmallestFitLowestFloorStrategy());
 
         ParkingFeeStrategy feeStrategy = new HourlyParkingFeeStrategy();
 
-        Ticket bike = lot.park(new Vehicle("KA01AB1234", VehicleType.BIKE), 0, 0);
-        Ticket car = lot.park(new Vehicle("KA02CD5678", VehicleType.CAR), 0, 0);
-        Ticket truck = lot.park(new Vehicle("KA03EF9012", VehicleType.TRUCK), 1, 5);
+        Ticket bike = lot.park(new Vehicle("KA01AB1234", VehicleType.BIKE), 0);
+        Ticket car = lot.park(new Vehicle("KA02CD5678", VehicleType.CAR), 0);
+        Ticket truck = lot.park(new Vehicle("KA03EF9012", VehicleType.TRUCK), 5);
 
         System.out.println("Bike -> " + bike.getSpot().getId());
         System.out.println("Car -> " + car.getSpot().getId());
@@ -475,7 +471,7 @@ public class Main {
     private static void demonstrateConcurrentLastSpotRace() throws InterruptedException {
         ParkingLot oneSpotLot = new ParkingLot(
                 List.of(new ParkingSpot("F0-SINGLE", 0, SpotSize.SMALL)),
-                new SmallestFitNearestStrategy());
+                new SmallestFitLowestFloorStrategy());
 
         Runnable gateA = () -> tryPark(oneSpotLot, "KA10AA0001");
         Runnable gateB = () -> tryPark(oneSpotLot, "KA10BB0002");
@@ -492,7 +488,7 @@ public class Main {
     private static void tryPark(ParkingLot lot, String plate) {
         try {
             Ticket ticket = lot.park(
-                    new Vehicle(plate, VehicleType.BIKE), 0, 200);
+                    new Vehicle(plate, VehicleType.BIKE), 200);
             System.out.println(Thread.currentThread().getName()
                     + " parked " + plate + " in " + ticket.getSpot().getId());
         } catch (ParkingLotFullException exception) {
